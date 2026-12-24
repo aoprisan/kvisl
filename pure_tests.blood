@@ -324,3 +324,57 @@ test "distinct equals the list version, and with one it is dedup" {
             && all(kvisl.distinct(ListSource.new(xs.clone()), 1)) == all(kvisl.dedup(ListSource.new(xs.clone())))
     }
 }
+
+/// Reads `lines` again, from after what was given, at most `tries` times.
+priv struct Again { lines: Vec<std.Result<u64, str>>, tries: u64, seen: Vec<str> = [] }
+
+impl kvisl.Recover<str, ListSource<std.Result<u64, str>>> for Again {
+    fn after(mut f: Self, error: str, given: u64) -> Option<ListSource<std.Result<u64, str>>> {
+        f.seen.push(error.clone())
+        if f.tries == 0 { return .None }
+        f.tries -= 1
+        .Some(ListSource.new(f.lines.slice(given, f.lines.len())))
+    }
+}
+
+test "recover goes on after what was given" {
+    let first: Vec<std.Result<u64, str>> = [.Ok(1), .Ok(2), .Err("lost"), .Ok(99)]
+    let good: Vec<std.Result<u64, str>> = [.Ok(1), .Ok(2), .Ok(3), .Ok(4)]
+    let s = kvisl.recover(ListSource.new(move first), Again { lines: move good, tries: 5 })
+    let got: Vec<u64> = []
+    while s.next() is .Some(x) { got.push(x) }
+    assert got == [1, 2, 3, 4]
+    assert s.take_error().is_none()
+    assert s.f.seen == ["lost"]
+    assert s.next().is_none()
+}
+
+test "recover keeps the error at which it gave up" {
+    let lines: Vec<std.Result<u64, str>> = [.Ok(1), .Err("lost"), .Ok(3)]
+    let s = kvisl.recover(ListSource.new(lines.clone()), Again { lines: move lines, tries: 2 })
+    assert s.next() == .Some(1)
+    assert s.next().is_none()
+    assert s.f.seen.len() == 3
+    assert s.take_error() == .Some("lost")
+    assert s.take_error().is_none()
+    assert s.next().is_none()
+}
+
+test "recover that gives up at once is until_error" {
+    verify.property(seed: 22, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let results: Vec<std.Result<u64, str>> = []
+        for x in xs { results.push(if x == 4 { .Err("four") } else { .Ok(x) }) }
+        let a = kvisl.recover(ListSource.new(results.clone()), Again { lines: [], tries: 0 })
+        let b = kvisl.until_error(ListSource.new(move results))
+        let same = true
+        loop {
+            let x = a.next()
+            let y = b.next()
+            if x != y { same = false }
+            if x.is_none() && y.is_none() { break }
+            continue()
+        }
+        same && a.take_error() == b.take_error()
+    }
+}

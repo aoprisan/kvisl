@@ -1,0 +1,59 @@
+namespace kvisl.tests
+
+test "resample gives a value at every grid time" {
+    let xs = stamps([(3, 1), (8, 2), (9, 3), (20, 4), (42, 5)])
+    // 20 is a grid time, and the item at 20 counts for it.
+    assert all(kvisl.resample(ListSource.new(move xs), 10)) == stamps([(10, 3), (20, 4), (30, 4), (40, 4)])
+    // It starts and stops on a grid time if there is an item.
+    assert all(kvisl.resample(ListSource.new(stamps([(10, 1), (30, 2)])), 10)) == stamps([(10, 1), (20, 1), (30, 2)])
+    assert all(kvisl.resample(ListSource.new(stamps([(3, 1), (4, 2)])), 10)).is_empty()
+    assert all(kvisl.resample(ListSource.new(stamps([])), 10)).is_empty()
+}
+
+test "resample makes the values of a long pause one at a time" {
+    let s = kvisl.resample(ListSource.new(stamps([(0, 1), (1_000_000_000_000, 2)])), 1)
+    for at in 0..100 { assert s.next() == .Some(kvisl.Stamped { at, value: 1 }) }
+    assert s.source.pulled == 2
+}
+
+test "resample equals the list version" {
+    verify.property(seed: 91, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let every = 1 + t.pick(20)
+        let want: Vec<kvisl.Stamped<u64>> = []
+        if !xs.is_empty() {
+            for at in now[0]..=now[xs.len() - 1] {
+                if at % every != 0 { continue }
+                let value: u64 = 0
+                for i in 0..xs.len() { if now[i] <= at { value = xs[i].value } }
+                want.push(kvisl.Stamped { at, value })
+            }
+        }
+        all(kvisl.resample(ListSource.new(xs.clone()), every)) == want
+    }
+}
+
+test "resample_live gives the same as its namesake" {
+    verify.property(seed: 92, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let every = 1 + t.pick(20)
+        all(kvisl.resample_live(ListSource.new(live.clone()), every)) == all(kvisl.resample(ListSource.new(xs.clone()), every))
+    }
+}
+
+test "resample_live goes on while the channel is quiet" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            let producer = fork { let _ = ch.send(kvisl.Stamped { at: 0, value: 7 }) }
+            std.tasks.Task.join_ok(move producer)
+            let s = kvisl.resample_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 20)
+            for k in 0..5 { assert s.next() == .Some(kvisl.Stamped { at: k * 20, value: 7 }) }
+            assert !ch.is_closed()
+            std.sync.Channel.close(ch)
+        }
+        std.sync.Channel.release(move ch)
+    }
+}

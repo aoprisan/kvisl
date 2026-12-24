@@ -387,3 +387,24 @@ test "reorder equals the list version" {
         all(kvisl.reorder(ListSource.new(xs.clone()), wait, max)) == want
     }
 }
+
+test "fold gives one result for the whole stream" {
+    let xs = stamps([(1, 1), (2, 2), (90, 3)])
+    let source = ListSource.new(move xs)
+    let sum: Option<u64> = kvisl.fold(mut source, Total {})
+    assert sum == .Some(3006)
+    let none = ListSource.new(stamps([]))
+    let nothing: Option<u64> = kvisl.fold(mut none, Total {})
+    assert nothing.is_none()
+}
+
+test "fold equals tumbling_fold with one window" {
+    verify.property(seed: 54, trials: 200) { mut t =>
+        let xs = timed(mut t, true)
+        let source = ListSource.new(xs.clone())
+        let got: Option<u64> = kvisl.fold(mut source, Total {})
+        let window = kvisl.tumbling_fold(ListSource.new(xs.clone()), 1_000_000, Total {})
+        let want: Option<u64> = if window.next() is .Some(w) { .Some(w.value) } else { .None }
+        got == want
+    }
+}

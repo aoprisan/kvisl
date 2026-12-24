@@ -372,3 +372,34 @@ test "quiet_by over a channel" {
         std.sync.Channel.release(move a)
     }
 }
+
+test "resample over a channel, with an operator after it" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.skip(kvisl.resample(kvisl.from_channel(a), 10), 1)
+        assert all(move source) == stamps([(20, 5), (30, 5), (40, 5), (50, 6)])
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "combine_latest over channels" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(1, 1), (5, 2)]))
+        let b: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(3, 10)]))
+        let source = kvisl.combine_latest(kvisl.from_channel(a), kvisl.from_channel(b))
+        let got = all(move source)
+        assert [pair.0.value * 100 + pair.1.value for pair in got] == [110, 210]
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
+test "fold over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.from_channel(a)
+        let sum: Option<u64> = kvisl.fold(mut source, Total {})
+        assert sum == .Some(6021)
+        std.sync.Channel.release(move a)
+    }
+}

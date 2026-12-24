@@ -267,6 +267,20 @@ pub trait Fold<A, B> {
     fn finish(mut f: Self) -> B from {}
 }
 
+/// Pulls all of `source` and gives one result. `.None` if there were no items.
+///
+/// It returns only when `source` ends, so it never does for an endless one: put `take` or
+/// `take_while` before it, or use `scan` for a result after every item.
+pub fn fold<T: std.Storable, B: std.Storable, F: Fold<T, B>, I: std.Iter<T>>(mut source: I, move f: F) -> Option<B> {
+    let any = false
+    while move source.next() is .Some(item) {
+        any = true
+        f.add(move item)
+    }
+    if !any { return .None }
+    .Some(f.finish())
+}
+
 /// Folds the items of each window of length `width` as they arrive, and holds none of them.
 /// Window `k` covers `k * width` up to, but not including, `(k + 1) * width`.
 pub struct TumblingFold<F> {
