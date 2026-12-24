@@ -303,3 +303,24 @@ test "until_error equals the list version" {
         got == xs.slice(0, n) && source.take_error() == error
     }
 }
+
+test "distinct drops a repeat that is not next to the first" {
+    assert all(kvisl.distinct(list([1, 2, 1, 3, 2, 1]), 3)) == [1, 2, 3]
+    // With room for two, 1 is forgotten when 3 comes.
+    assert all(kvisl.distinct(list([1, 2, 3, 1, 3]), 2)) == [1, 2, 3, 1]
+    assert all(kvisl.distinct(list([]), 2)).is_empty()
+}
+
+test "distinct equals the list version, and with one it is dedup" {
+    verify.property(seed: 21, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let n = 1 + t.pick(5)
+        let want: Vec<u64> = []
+        for x in xs {
+            let from = want.len() - std.num.min(want.len(), n)
+            if !want.slice(from, want.len()).contains(x) { want.push(x) }
+        }
+        all(kvisl.distinct(ListSource.new(xs.clone()), n)) == want
+            && all(kvisl.distinct(ListSource.new(xs.clone()), 1)) == all(kvisl.dedup(ListSource.new(xs.clone())))
+    }
+}

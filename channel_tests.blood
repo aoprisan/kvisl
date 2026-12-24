@@ -312,3 +312,22 @@ test "until_error over a channel, with a text error" {
         std.sync.Channel.release(move a)
     }
 }
+
+test "distinct over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.distinct(kvisl.from_channel(a), 10)
+        assert all(move source) == [1, 2, 3, 4, 8]
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "tumbling_fold_by over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.tumbling_fold_by(kvisl.from_channel(a), 10, 5, Digit {}, Tally {})
+        let got: Vec<kvisl.Keyed<u64>> = all(move source)
+        assert got == by_key(at_times(), 10)
+        std.sync.Channel.release(move a)
+    }
+}
