@@ -1,0 +1,77 @@
+namespace kvisl.tests
+
+priv fn quiet_time(since: u64, until: Option<u64>) -> kvisl.QuietTime { kvisl.QuietTime { since, until } }
+
+test "quiet gives each long pause with its end" {
+    let xs = stamps([(50, 1), (55, 2), (65, 3), (74, 4), (100, 5)])
+    assert all(kvisl.quiet(ListSource.new(move xs), 10)) == [quiet_time(55, .Some(65)), quiet_time(74, .Some(100))]
+    // Nothing is known about the time before the first item.
+    assert all(kvisl.quiet(ListSource.new(stamps([(500, 1)])), 10)).is_empty()
+}
+
+test "quiet equals the list version" {
+    verify.property(seed: 81, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let limit = 1 + t.pick(12)
+        let want = [quiet_time(now[i - 1], .Some(now[i])) for i in 1..std.num.max(1, xs.len()) if now[i] - now[i - 1] >= limit]
+        all(kvisl.quiet(ListSource.new(xs.clone()), limit)) == want
+    }
+}
+
+test "quiet_live tells once while it lasts, and again at the end" {
+    let live: Vec<kvisl.Live<u64>> = [
+        .Now { at: 5 },
+        .Item { item: kvisl.Stamped { at: 10, value: 1 } },
+        .Now { at: 19 },
+        .Now { at: 20 },
+        .Now { at: 45 },
+        .Item { item: kvisl.Stamped { at: 50, value: 2 } },
+        .Now { at: 61 },
+    ]
+    let s = kvisl.quiet_live(ListSource.new(move live), 10)
+    assert s.next() == .Some(quiet_time(10, .None))
+    assert s.source.pulled == 4
+    assert s.next() == .Some(quiet_time(10, .Some(50)))
+    assert s.next() == .Some(quiet_time(50, .None))
+    assert s.next().is_none()
+}
+
+test "quiet_live gives the quiet times of quiet, and each notice belongs to one" {
+    verify.property(seed: 82, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let limit = 1 + t.pick(12)
+        let ended: Vec<kvisl.QuietTime> = []
+        let notice: Option<u64> = .None
+        let good = true
+        for q in all(kvisl.quiet_live(ListSource.new(live.clone()), limit)) {
+            if q.until.is_none() {
+                if notice.is_some() { good = false }
+                notice = .Some(q.since)
+            } else {
+                if notice is .Some(since) { if since != q.since { good = false } }
+                notice = .None
+                ended.push(q)
+            }
+        }
+        // The times in between end with the last item, so no notice is left over.
+        good && notice.is_none() && ended == all(kvisl.quiet(ListSource.new(xs.clone()), limit))
+    }
+}
+
+test "quiet_live notices that a channel has gone quiet" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            let producer = fork { let _ = ch.send(kvisl.Stamped { at: 0, value: 1 }) }
+            std.tasks.Task.join_ok(move producer)
+            let s = kvisl.quiet_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 100)
+            assert s.next() == .Some(quiet_time(0, .None))
+            assert !ch.is_closed()
+            std.sync.Channel.close(ch)
+            assert s.next().is_none()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}

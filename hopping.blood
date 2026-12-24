@@ -1,0 +1,114 @@
+/// Windows that overlap: `hopping_fold` and `hopping_fold_live`.
+///
+/// One item can end several windows, so these are only sources, as `flatten` is. See
+/// docs/adr/0020-hopping-and-quiet.md.
+namespace kvisl
+
+priv struct OpenWindow<F> { start: u64, f: F }
+
+/// What both sources hold.
+priv struct Hops<F> {
+    width: u64,
+    every: u64,
+    /// Never given an item. Each new window gets a clone.
+    blank: F,
+    clock: Watermark = Watermark {},
+    now: u64 = 0,
+    /// The earliest start first.
+    open: Vec<OpenWindow<F>> = [],
+    done: bool = false,
+}
+
+/// Whether the earliest window is over. No window starts after `now`.
+priv fn hops_ready<F>(h: Hops<F>) -> bool {
+    !h.open.is_empty() && (h.done || h.now - h.open[0].start >= h.width)
+}
+
+priv fn hops_put<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone>(mut h: Hops<F>, move item: Stamped<T>) {
+    h.now = seen(mut h.clock, item.at)
+    // The first window that has not ended, and the last one that has started.
+    let next: u64 = if h.now >= h.width { (h.now - h.width) / h.every + 1 } else { 0 }
+    let last = h.now / h.every
+    for w in mut h.open {
+        if h.now - w.start < h.width {
+            w.f.add(Stamped { at: item.at, value: item.value.clone() })
+            next = w.start / h.every + 1
+        }
+    }
+    while next <= last {
+        let f = h.blank.clone()
+        f.add(Stamped { at: item.at, value: item.value.clone() })
+        h.open.push(OpenWindow { start: next * h.every, f: move f })
+        next += 1
+    }
+}
+
+priv fn hops_first<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable>(mut h: Hops<F>) -> Option<Stamped<B>> {
+    // Taken out and put back because of compiler finding 3 in CLAUDE.md.
+    let open = std.mem.take(mut h.open)
+    let first = (try open.remove(0)).ok()
+    h.open = move open
+    let .Some(w) = move first else { return .None }
+    .Some(Stamped { at: w.start, value: w.f.finish() })
+}
+
+/// Folds overlapping windows. Built by `hopping_fold`.
+pub struct HoppingFoldSource<T, B, F, I> {
+    priv source: I,
+    priv hops: Hops<F>,
+}
+
+/// One result of `f` for each window of length `width`, stamped with the window's start. A new
+/// window starts at every multiple of `every`, so an item counts in each window that is open at
+/// its time. With `every` equal to `width` this is `tumbling_fold`.
+///
+/// For the average of the last 5 minutes, once a minute, take a `width` of 5 minutes and an
+/// `every` of one.
+///
+/// The results come out in the order of the windows. A window with no items gives nothing. No
+/// window starts before time 0, so the first ones after it hold fewer items. At the end, the
+/// windows that are still open come out too, although their time is not over.
+///
+/// It holds no items, but one state of `f` for each open window: `width / every` of them,
+/// rounded up, and up to twice as many while results come out. Each item is cloned into each
+/// open window.
+pub fn hopping_fold<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Stamped<T>>>(move source: I, width: u64, every: u64, move f: F) -> HoppingFoldSource<T, B, F, I> requires every > 0 && width >= every {
+    HoppingFoldSource { source: move source, hops: Hops { width, every, blank: move f } }
+}
+
+impl<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Stamped<T>>> std.Iter<Stamped<B>> for HoppingFoldSource<T, B, F, I> {
+    fn next(mut s: Self) -> Option<Stamped<B>> {
+        while !s.hops.done && !hops_ready(s.hops) {
+            if move s.source.next() is .Some(item) { hops_put<T, B, F>(mut s.hops, move item) } else { s.hops.done = true }
+        }
+        hops_first<T, B, F>(mut s.hops)
+    }
+}
+
+/// `hopping_fold` over a live source. Built by `hopping_fold_live`.
+pub struct HoppingFoldLiveSource<T, B, F, I> {
+    priv source: I,
+    priv hops: Hops<F>,
+}
+
+/// `hopping_fold`, for a live source: a result comes out as soon as its window is known to be
+/// over.
+pub fn hopping_fold_live<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Live<T>>>(move source: I, width: u64, every: u64, move f: F) -> HoppingFoldLiveSource<T, B, F, I> requires every > 0 && width >= every {
+    HoppingFoldLiveSource { source: move source, hops: Hops { width, every, blank: move f } }
+}
+
+impl<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Live<T>>> std.Iter<Stamped<B>> for HoppingFoldLiveSource<T, B, F, I> {
+    fn next(mut s: Self) -> Option<Stamped<B>> {
+        while !s.hops.done && !hops_ready(s.hops) {
+            if move s.source.next() is .Some(live) {
+                match move live {
+                    .Item { item } => { hops_put<T, B, F>(mut s.hops, move item) }
+                    .Now { at } => { s.hops.now = seen(mut s.hops.clock, at) }
+                }
+            } else {
+                s.hops.done = true
+            }
+        }
+        hops_first<T, B, F>(mut s.hops)
+    }
+}

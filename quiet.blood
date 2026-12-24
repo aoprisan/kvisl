@@ -1,0 +1,98 @@
+/// Finding the times when nothing came: `quiet` and `quiet_live`.
+namespace kvisl
+
+/// A time in which no item came.
+@derive(Copy, Eq, Show)
+pub struct QuietTime {
+    /// The time of the last item before it.
+    pub since: u64,
+    /// The time of the item that ended it. `.None` if it has not ended yet.
+    pub until: Option<u64>,
+}
+
+/// Reports each time that no item came for `limit` or longer. It looks only at the times and
+/// discards the items.
+pub struct Quiet {
+    priv limit: u64,
+    priv clock: Watermark,
+    /// The time of the last item. `.None` before the first.
+    priv last: Option<u64>,
+    /// Whether the quiet since `last` has been reported.
+    priv told: bool,
+}
+
+pub fn Quiet.new(limit: u64) -> Quiet requires limit > 0 { Quiet { limit, clock: Watermark {}, last: .None, told: false } }
+
+/// Gives the quiet time that this item ends, if it was long enough.
+pub fn Quiet.offer<T: std.Storable>(mut q: Quiet, move item: Stamped<T>) -> Option<QuietTime> {
+    let now = seen(mut q.clock, item.at)
+    let before = q.last
+    q.last = .Some(now)
+    q.told = false
+    let .Some(since) = before else { return .None }
+    if now - since < q.limit { return .None }
+    .Some(QuietTime { since, until: .Some(now) })
+}
+
+/// Says that it is now `now`, with no new item. Gives a quiet time with no end, once, when it has
+/// become long enough. The item that ends it then gives it again, with its end.
+pub fn Quiet.advance(mut q: Quiet, now: u64) -> Option<QuietTime> {
+    let now = seen(mut q.clock, now)
+    let .Some(since) = q.last else { return .None }
+    if q.told || now - since < q.limit { return .None }
+    q.told = true
+    .Some(QuietTime { since, until: .None })
+}
+
+/// Always `.None`: the end of the input does not say how long it has been quiet.
+pub fn Quiet.finish(mut _q: Quiet) -> Option<QuietTime> { .None }
+
+/// `Quiet` over a source. Built by `quiet`.
+pub struct QuietSource<T, I> {
+    pub op: Quiet,
+    pub source: I,
+}
+
+/// The times in which `source` gave nothing for `limit` or longer, each with its end. The items
+/// are discarded: to use them too, give this its own channel with `send_each`.
+///
+/// It says nothing about the time before the first item or after the last. This finds out about a
+/// quiet time only when it ends. To hear of it while it lasts, use `quiet_live`.
+pub fn quiet<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, limit: u64) -> QuietSource<T, I> requires limit > 0 {
+    QuietSource { op: Quiet.new(limit), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<QuietTime> for QuietSource<T, I> {
+    fn next(mut s: Self) -> Option<QuietTime> {
+        while move s.source.next() is .Some(item) {
+            if s.op.offer(move item) is .Some(out) { return .Some(out) }
+        }
+        .None
+    }
+}
+
+/// `Quiet` over a live source. Built by `quiet_live`.
+pub struct QuietLiveSource<T, I> {
+    pub op: Quiet,
+    pub source: I,
+}
+
+/// `quiet`, for a live source. It gives a quiet time as soon as it is known to be long enough,
+/// with an `until` of `.None`, and again with its end when an item comes. If the item comes before
+/// the time was noticed, there is only the second.
+pub fn quiet_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, limit: u64) -> QuietLiveSource<T, I> requires limit > 0 {
+    QuietLiveSource { op: Quiet.new(limit), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<QuietTime> for QuietLiveSource<T, I> {
+    fn next(mut s: Self) -> Option<QuietTime> {
+        while move s.source.next() is .Some(live) {
+            let out = match move live {
+                .Item { item } => s.op.offer(move item),
+                .Now { at } => s.op.advance(at),
+            }
+            if out is .Some(q) { return .Some(q) }
+        }
+        .None
+    }
+}
