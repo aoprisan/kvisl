@@ -91,3 +91,69 @@ test "an input that has ended is not asked again" {
         }
     }
 }
+
+/// `count` lists as sources. Input `i` gives `i * 1000`, `i * 1000 + 1`, and so on.
+priv fn lanes(mut t: std.Tape, count: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..count {
+        let n = t.pick(8)
+        out.push([i * 1000 + k for k in 0..n])
+    }
+    out
+}
+
+priv fn sources(lists: [Vec<u64>]) -> Vec<ListSource<u64>> {
+    let out: Vec<ListSource<u64>> = []
+    for xs in lists { out.push(ListSource.new(xs.clone())) }
+    out
+}
+
+test "merge_all goes round, and an input that ends drops out" {
+    let lists: Vec<Vec<u64>> = [[1, 2, 3], [10], [], [20, 21]]
+    assert all(kvisl.merge_all(sources(lists))) == [1, 10, 20, 2, 21, 3]
+    assert all(kvisl.merge_all(sources([]))).is_empty()
+}
+
+test "merge_all gives every input the same share" {
+    let counts: Vec<u64> = [0, 0, 0]
+    let endless: Vec<From> = [From { at: 0 }, From { at: 1000 }, From { at: 2000 }]
+    for x in all(kvisl.take(kvisl.merge_all(move endless), 30)) { counts[x / 1000] += 1 }
+    assert counts == [10, 10, 10]
+}
+
+priv struct From { at: u64 }
+
+impl std.Iter<u64> for From {
+    fn next(mut f: Self) -> Option<u64> { f.at += 1; .Some(f.at - 1) }
+}
+
+test "merge_all equals the list version" {
+    verify.property(seed: 34, trials: 300) { mut t =>
+        let count = t.pick(6)
+        let lists = lanes(mut t, count)
+        // Taking turns gives the first item of every list, then every second item, and so on.
+        let want: Vec<u64> = []
+        for k in 0..8 { for xs in lists { if k < xs.len() { want.push(xs[k]) } } }
+        all(kvisl.merge_all(sources(lists))) == want
+    }
+}
+
+test "merge_all of two inputs equals merge" {
+    verify.property(seed: 35, trials: 300) { mut t =>
+        let lists = lanes(mut t, 2)
+        all(kvisl.merge_all(sources(lists))) == all(kvisl.merge(ListSource.new(lists[0].clone()), ListSource.new(lists[1].clone())))
+    }
+}
+
+test "merge_all does not ask an input again once it has ended" {
+    for n in 0..4 {
+        for m in 0..4 {
+            let inputs: Vec<Strict> = [Strict { left: n }, Strict { left: 2 }, Strict { left: m }]
+            let merged = kvisl.merge_all(move inputs)
+            let got: u64 = 0
+            while merged.next().is_some() { got += 1 }
+            assert got == n + 2 + m
+            assert merged.next().is_none()
+        }
+    }
+}

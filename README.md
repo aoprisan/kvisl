@@ -35,7 +35,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 |---|---|
 | Items | `dedup`, `scan`, `filter`, `take`, `skip`, `pairwise`, `window`, `batch`, `flatten` |
 | Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, over `Stamped<T>` |
-| Two inputs | `merge`, `zip`, `merge_by_time` |
+| Several inputs | `merge`, `merge_all`, `zip`, `merge_by_time` |
 | Threads | `channel`, `from_channel`, `send_all` |
 
 - Every buffer has a bound that you choose. `tumbling` gives a window that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.

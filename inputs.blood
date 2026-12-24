@@ -1,5 +1,5 @@
-/// Sources made from two others: `merge`, `zip`, `merge_by_time`. Each holds at most one item per
-/// input, and never asks an input again once it has ended.
+/// Sources made from several others: `merge`, `merge_all`, `zip`, `merge_by_time`. Each holds at
+/// most one item per input, and never asks an input again once it has ended.
 namespace kvisl
 
 /// Two sources taken in turns. Built by `merge`.
@@ -15,7 +15,7 @@ pub struct MergeSource<A, B> {
 ///
 /// Order: one from `left`, one from `right`, and so on. When one input ends, the rest of the
 /// other follows. Items from the same input stay in order. It waits for the input whose turn it
-/// is, even if the other has an item ready.
+/// is, even if the other has an item ready. For more than two inputs, use `merge_all`.
 pub fn merge<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>>(move left: A, move right: B) -> MergeSource<A, B> {
     MergeSource { left: move left, right: move right }
 }
@@ -32,6 +32,39 @@ impl<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>> std.Iter<T> for MergeSourc
                 if move m.left.next() is .Some(item) { return .Some(move item) }
                 m.left_done = true
             }
+        }
+        .None
+    }
+}
+
+/// Any number of sources taken in turns. Built by `merge_all`.
+pub struct MergeAllSource<I> {
+    /// The inputs that have not ended, in the order given.
+    priv sources: Vec<I>,
+    /// Whose turn it is.
+    priv turn: u64,
+}
+
+/// Every item of all inputs, which must have the same type. No inputs give nothing.
+///
+/// Order: one from each input in the order given, and round again. An input that ends drops out
+/// and the others go on, still in order. Items from the same input stay in order. Every input
+/// gets the same share of turns, which nested calls of `merge` do not give. Like `merge`, it
+/// waits for the input whose turn it is, and it holds no items.
+pub fn merge_all<T: std.Storable, I: std.Iter<T>>(move sources: Vec<I>) -> MergeAllSource<I> {
+    MergeAllSource { sources: move sources, turn: 0 }
+}
+
+impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for MergeAllSource<I> {
+    fn next(mut m: Self) -> Option<T> {
+        while !m.sources.is_empty() {
+            if m.turn >= m.sources.len() { m.turn = 0 }
+            if move m.sources[m.turn].next() is .Some(item) {
+                m.turn += 1
+                return .Some(move item)
+            }
+            // The next input moves into this place, so the turn stays where it is.
+            let _ = try m.sources.remove(m.turn)
         }
         .None
     }
