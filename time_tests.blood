@@ -1,0 +1,122 @@
+namespace kvisl.tests
+
+test "throttle keeps the first item of each burst" {
+    let xs = stamps([(0, 1), (5, 2), (9, 3), (10, 4), (12, 5), (30, 6)])
+    assert all(kvisl.throttle(ListSource.new(move xs), 10)) == stamps([(0, 1), (10, 4), (30, 6)])
+}
+
+test "throttle keeps nothing extra when time goes back" {
+    let xs = stamps([(20, 1), (3, 2), (29, 3), (30, 4)])
+    assert all(kvisl.throttle(ListSource.new(move xs), 10)) == stamps([(20, 1), (30, 4)])
+}
+
+test "throttle equals the list version" {
+    verify.property(seed: 21, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let every = 1 + t.pick(20)
+        let now = effective(xs)
+        let want: Vec<kvisl.Stamped<u64>> = []
+        let kept: Option<u64> = .None
+        for i in 0..xs.len() {
+            let open = match kept { .None => true, .Some(k) => now[i] >= k + every }
+            if open {
+                kept = .Some(now[i])
+                want.push(xs[i].clone())
+            }
+        }
+        all(kvisl.throttle(ListSource.new(xs.clone()), every)) == want
+    }
+}
+
+test "debounce keeps what the quiet follows" {
+    let xs = stamps([(0, 1), (5, 2), (9, 3), (19, 4), (20, 5)])
+    assert all(kvisl.debounce(ListSource.new(move xs), 10)) == stamps([(9, 3), (20, 5)])
+}
+
+test "debounce equals the list version" {
+    verify.property(seed: 22, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let quiet = 1 + t.pick(12)
+        let now = effective(xs)
+        let want: Vec<kvisl.Stamped<u64>> = []
+        for i in 0..xs.len() {
+            if i + 1 == xs.len() || now[i + 1] - now[i] >= quiet { want.push(xs[i].clone()) }
+        }
+        all(kvisl.debounce(ListSource.new(xs.clone()), quiet)) == want
+    }
+}
+
+test "sample keeps the last item of each period and skips empty ones" {
+    let xs = stamps([(1, 1), (9, 2), (10, 3), (45, 4)])
+    assert all(kvisl.sample(ListSource.new(move xs), 10)) == stamps([(9, 2), (10, 3), (45, 4)])
+}
+
+test "sample equals the list version" {
+    verify.property(seed: 23, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let every = 1 + t.pick(20)
+        let now = effective(xs)
+        let want: Vec<kvisl.Stamped<u64>> = []
+        for i in 0..xs.len() {
+            if i + 1 == xs.len() || now[i + 1] / every != now[i] / every { want.push(xs[i].clone()) }
+        }
+        all(kvisl.sample(ListSource.new(xs.clone()), every)) == want
+    }
+}
+
+test "tumbling windows split at multiples of the width" {
+    let xs = stamps([(3, 1), (9, 2), (10, 3), (45, 4)])
+    let got = all(kvisl.tumbling(ListSource.new(move xs), 10, 100))
+    assert got == [
+        kvisl.Tumbled { start: 0, items: stamps([(3, 1), (9, 2)]), more: false },
+        kvisl.Tumbled { start: 10, items: stamps([(10, 3)]), more: false },
+        kvisl.Tumbled { start: 40, items: stamps([(45, 4)]), more: false },
+    ]
+}
+
+test "a full tumbling window comes out in parts" {
+    let xs = stamps([(0, 1), (1, 2), (2, 3), (10, 4)])
+    let got = all(kvisl.tumbling(ListSource.new(move xs), 10, 2))
+    assert got == [
+        kvisl.Tumbled { start: 0, items: stamps([(0, 1), (1, 2)]), more: true },
+        kvisl.Tumbled { start: 0, items: stamps([(2, 3)]), more: false },
+        kvisl.Tumbled { start: 10, items: stamps([(10, 4)]), more: false },
+    ]
+}
+
+test "a late item joins the current window and keeps its own time" {
+    let xs = stamps([(12, 1), (3, 2), (13, 3)])
+    let got = all(kvisl.tumbling(ListSource.new(move xs), 10, 100))
+    assert got == [kvisl.Tumbled { start: 10, items: stamps([(12, 1), (3, 2), (13, 3)]), more: false }]
+}
+
+test "tumbling equals the list version, loses nothing and keeps its bound" {
+    verify.property(seed: 24, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let width = 1 + t.pick(30)
+        let max = 1 + t.pick(5)
+        let now = effective(xs)
+        let want: Vec<kvisl.Tumbled<u64>> = []
+        let i: u64 = 0
+        while i < xs.len() {
+            let window = now[i] / width
+            let part: Vec<kvisl.Stamped<u64>> = []
+            while i < xs.len() && now[i] / width == window && part.len() < max {
+                part.push(xs[i].clone())
+                i += 1
+            }
+            let more = i < xs.len() && now[i] / width == window
+            want.push(kvisl.Tumbled { start: window * width, items: move part, more })
+        }
+        all(kvisl.tumbling(ListSource.new(xs.clone()), width, max)) == want
+    }
+}
+
+test "times at the end of the range do not overflow" {
+    let top = std.u64.MAX
+    let xs = stamps([(top - 1, 1), (top, 2)])
+    assert all(kvisl.throttle(ListSource.new(xs.clone()), top)).len() == 1
+    assert all(kvisl.debounce(ListSource.new(xs.clone()), top)).len() == 1
+    assert all(kvisl.sample(ListSource.new(xs.clone()), 1)).len() == 2
+    assert all(kvisl.tumbling(ListSource.new(xs.clone()), 7, 9)).len() > 0
+}

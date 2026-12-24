@@ -2,6 +2,8 @@
 
 Done in the seed: `Batch` with `offer`/`finish`, and `batches` over any `std.Iter`, with 2 tests.
 
+Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, which waits for review.
+
 1. **Settle composition.** The main open question. Prototype two or three ways to chain operators without stored closures (inline `offer` calls, one fused function per common chain, compile-time generation through `std.meta`). Compare them on the same four-step pipeline and write an ADR. Do not add more operators before this.
 2. **Pure operators.** `dedup`, `scan`, `take`, `skip`, `pairwise`, `window` (sliding). Check each against a simple list version with a property test.
 3. **Time.** `Stamped<T> { at, value }`, then `throttle`, `debounce`, `sample`, and tumbling windows. Define what happens when time goes backwards.

@@ -1,0 +1,47 @@
+/// The README example, kept here so that it is always compiled and run.
+namespace kvisl.tests.sensor
+
+const SECOND: u64 = 1000
+const MINUTE: u64 = 60 * SECOND
+
+/// The average of each window, in the unit of the readings, stamped with the window's start.
+struct Average {}
+
+impl kvisl.Step<kvisl.Tumbled<u64>, kvisl.Stamped<u64>> for Average {
+    fn step(mut _f: Self, move w: kvisl.Tumbled<u64>) -> kvisl.Stamped<u64> {
+        let sum: u64 = 0
+        for r in w.items { sum += r.value }
+        kvisl.Stamped { at: w.start, value: sum / w.items.len() }
+    }
+}
+
+/// Whether each average is over the limit.
+struct Alarm { limit: u64 }
+
+impl kvisl.Step<kvisl.Stamped<u64>, bool> for Alarm {
+    fn step(mut f: Self, move avg: kvisl.Stamped<u64>) -> bool { avg.value > f.limit }
+}
+
+/// Gives `true` when the one-minute average goes over `limit` and `false` when it comes back.
+/// Readings are in milliseconds. A sensor that repeats a reading is counted once.
+fn alarms<I: std.Iter<kvisl.Stamped<u64>>>(move readings: I, limit: u64) -> Vec<bool> {
+    let minutes = kvisl.tumbling(kvisl.dedup(move readings), MINUTE, 1000)
+    let changes = kvisl.dedup(kvisl.scan(kvisl.scan(move minutes, Average {}), Alarm { limit }))
+    let out: Vec<bool> = []
+    while changes.next() is .Some(on) { out.push(on) }
+    out
+}
+
+test "the sensor pipeline raises and clears the alarm" {
+    let readings: Vec<kvisl.Stamped<u64>> = []
+    let level = [20u64, 21, 90, 95, 22]
+    for minute in 0..level.len() {
+        for second in 0..60 {
+            let reading = kvisl.Stamped { at: minute * MINUTE + second * SECOND, value: level[minute] }
+            readings.push(reading.clone())
+            // The sensor sends every reading twice.
+            readings.push(move reading)
+        }
+    }
+    assert alarms(kvisl.tests.ListSource.new(move readings), 50) == [false, true, false]
+}

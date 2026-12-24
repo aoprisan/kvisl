@@ -13,4 +13,8 @@ check:
 test *args:
     blood test {{args}}
 
+# Compare each pipeline with a hand-written loop
+bench:
+    blood bench
+
 ci: check test

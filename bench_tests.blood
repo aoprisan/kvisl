@@ -1,0 +1,127 @@
+/// Each pipeline next to the same work as a hand-written loop.
+namespace kvisl.bench
+
+/// `0 0 1 1 2 2 ...`, so that half of the items are repeats.
+struct Twice { at: u64 = 0, end: u64 }
+
+impl std.Iter<u64> for Twice {
+    fn next(mut s: Self) -> Option<u64> {
+        if s.at == s.end { return .None }
+        s.at += 1
+        .Some((s.at - 1) / 2)
+    }
+}
+
+/// The same numbers, stamped with their value.
+struct Ticks { source: Twice }
+
+impl std.Iter<kvisl.Stamped<u64>> for Ticks {
+    fn next(mut s: Self) -> Option<kvisl.Stamped<u64>> {
+        let .Some(x) = s.source.next() else { return .None }
+        .Some(kvisl.Stamped { at: x, value: x })
+    }
+}
+
+struct Sum { total: u64 = 0 }
+
+impl kvisl.Step<u64, u64> for Sum {
+    fn step(mut s: Self, move item: u64) -> u64 { s.total += item; s.total }
+}
+
+const ITEMS: u64 = 20_000
+
+pub fn chain(n: u64) -> u64 {
+    let out = kvisl.batch(kvisl.take(kvisl.scan(kvisl.dedup(Twice { end: n }), Sum {}), n), 8)
+    let acc: u64 = 0
+    while move out.next() is .Some(b) { acc += b[0] % 7 + b.len() }
+    acc
+}
+
+pub fn chain_by_hand(n: u64) -> u64 {
+    let source = Twice { end: n }
+    let last: Option<u64> = .None
+    let total: u64 = 0
+    let left = n
+    let held: Vec<u64> = []
+    let acc: u64 = 0
+    while left > 0 {
+        let .Some(x) = source.next() else { break }
+        if last is .Some(l) { if l == x { continue } }
+        last = .Some(x)
+        total += x
+        left -= 1
+        held.push(total)
+        if held.len() == 8 {
+            let b = std.mem.take(mut held)
+            acc += b[0] % 7 + b.len()
+        }
+    }
+    if !held.is_empty() { acc += held[0] % 7 + held.len() }
+    acc
+}
+
+pub fn averages(n: u64) -> u64 {
+    let windows = kvisl.tumbling(kvisl.dedup(Ticks { source: Twice { end: n } }), 60, 100)
+    let acc: u64 = 0
+    while move windows.next() is .Some(w) {
+        let sum: u64 = 0
+        for r in w.items { sum += r.value }
+        acc += sum / w.items.len()
+    }
+    acc
+}
+
+/// Folds each window as it goes, as anyone would by hand. It never stores the items.
+pub fn averages_by_hand(n: u64) -> u64 {
+    let source = Ticks { source: Twice { end: n } }
+    let last: Option<u64> = .None
+    let window: u64 = 0
+    let sum: u64 = 0
+    let count: u64 = 0
+    let acc: u64 = 0
+    while move source.next() is .Some(r) {
+        if last is .Some(l) { if l == r.value { continue } }
+        last = .Some(r.value)
+        if r.at / 60 != window && count > 0 {
+            acc += sum / count
+            sum = 0
+            count = 0
+        }
+        window = r.at / 60
+        sum += r.value
+        count += 1
+    }
+    if count > 0 { acc += sum / count }
+    acc
+}
+
+pub fn bench_chain(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(chain(ITEMS.black_box())) }
+    acc
+}
+
+pub fn bench_chain_by_hand(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(chain_by_hand(ITEMS.black_box())) }
+    acc
+}
+
+pub fn bench_averages(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(averages(ITEMS.black_box())) }
+    acc
+}
+
+pub fn bench_averages_by_hand(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(averages_by_hand(ITEMS.black_box())) }
+    acc
+}
+
+test "each pipeline gives what its hand-written loop gives" {
+    for n in [0u64, 1, 2, 15, 16, 17, 119, 120, 121, 5000] {
+        assert chain(n) == chain_by_hand(n)
+        assert averages(n) == averages_by_hand(n)
+    }
+}

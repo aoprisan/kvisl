@@ -1,0 +1,93 @@
+namespace kvisl.tests
+
+/// Ends once, then panics if it is asked again.
+priv struct Strict { left: u64, ended: bool = false }
+
+impl std.Iter<u64> for Strict {
+    fn next(mut s: Self) -> Option<u64> {
+        assert !s.ended
+        if s.left == 0 {
+            s.ended = true
+            return .None
+        }
+        s.left -= 1
+        .Some(s.left)
+    }
+}
+
+test "merge takes turns, then follows the longer input" {
+    assert all(kvisl.merge(list([1, 2, 3, 4]), list([10, 20]))) == [1, 10, 2, 20, 3, 4]
+    assert all(kvisl.merge(list([1]), list([10, 20, 30]))) == [1, 10, 20, 30]
+    assert all(kvisl.merge(list([]), list([10, 20]))) == [10, 20]
+    assert all(kvisl.merge(list([]), list([]))).is_empty()
+}
+
+test "merge loses nothing and keeps each input in order" {
+    verify.property(seed: 31, trials: 300) { mut t =>
+        let n = t.pick(20)
+        let m = t.pick(20)
+        let left = [i * 2 for i in 0..n]
+        let right = [i * 2 + 1 for i in 0..m]
+        let got = all(kvisl.merge(ListSource.new(left.clone()), ListSource.new(right.clone())))
+        [x for x in got if x % 2 == 0] == left && [x for x in got if x % 2 == 1] == right
+    }
+}
+
+test "zip ends with the shorter input and gives back the item without a partner" {
+    let z = kvisl.zip(list([1, 2, 3, 4]), list([10, 20]))
+    assert z.next() == .Some((1, 10))
+    assert z.next() == .Some((2, 20))
+    assert z.next().is_none()
+    assert z.next().is_none()
+    assert z.left.pulled == 3
+    assert z.take_unpaired() == .Some(3)
+    assert z.take_unpaired().is_none()
+}
+
+test "zip does not ask the right input once the left has ended" {
+    let z = kvisl.zip(list([1]), list([10, 20]))
+    assert z.next() == .Some((1, 10))
+    assert z.next().is_none()
+    assert z.right.pulled == 1
+    assert z.take_unpaired().is_none()
+}
+
+test "merge_by_time puts the earlier first and the left first on a tie" {
+    let left = stamps([(1, 1), (5, 2), (9, 3)])
+    let right = stamps([(5, 10), (6, 20)])
+    let got = all(kvisl.merge_by_time(ListSource.new(move left), ListSource.new(move right)))
+    assert got == stamps([(1, 1), (5, 2), (5, 10), (6, 20), (9, 3)])
+}
+
+test "merge_by_time equals a stable sort of ordered inputs" {
+    verify.property(seed: 32, trials: 300) { mut t =>
+        let left = timed(mut t, false)
+        let right = timed(mut t, false)
+        for x in mut right { x.value += 100 }
+        let want = left.clone()
+        for x in right { want.push(x.clone()) }
+        want.sort_by { (a: kvisl.Stamped<u64>, b: kvisl.Stamped<u64>) -> Ordering => (a.at * 1000 + a.value).cmp(b.at * 1000 + b.value) }
+        all(kvisl.merge_by_time(ListSource.new(left.clone()), ListSource.new(right.clone()))) == want
+    }
+}
+
+test "merge_by_time loses nothing when an input goes back in time" {
+    verify.property(seed: 33, trials: 300) { mut t =>
+        let left = timed(mut t, true)
+        let right = timed(mut t, true)
+        for x in mut right { x.value += 100 }
+        let got = all(kvisl.merge_by_time(ListSource.new(left.clone()), ListSource.new(right.clone())))
+        [x.clone() for x in got if x.value < 100] == left && [x.clone() for x in got if x.value >= 100] == right
+    }
+}
+
+test "an input that has ended is not asked again" {
+    for n in 0..4 {
+        for m in 0..4 {
+            assert all(kvisl.merge(Strict { left: n }, Strict { left: m })).len() == n + m
+            let z = kvisl.zip(Strict { left: n }, Strict { left: m })
+            while z.next().is_some() {}
+            assert z.next().is_none()
+        }
+    }
+}

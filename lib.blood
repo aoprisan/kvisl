@@ -1,9 +1,13 @@
 /// kvisl: pull-based streams. The consumer asks for the next item, so a slow consumer slows the
 /// source down and nothing queues without a bound.
 ///
-/// A source is any `std.Iter<T>`. An operator is a small state machine with two calls: `offer`
-/// takes one item and gives at most one output, and `finish` gives what is left when the input
-/// ends. See CLAUDE.md for why operators are not values behind a shared trait yet.
+/// A source is any `std.Iter<T>` that keeps answering `.None` once it has ended. An operator is a
+/// small state machine with two calls: `offer` takes one item and gives at most one output, and
+/// `finish` gives what is left when the input ends.
+///
+/// Each operator also has a function in lower case that wraps a source and is a source itself, so
+/// a pipeline is a nested call: `batch(take(dedup(readings), 100), 10)`. Building one pulls
+/// nothing. See docs/adr/0001-composition.md.
 namespace kvisl
 
 /// Groups items into batches of `size`. The last batch may be shorter and is never empty.
@@ -23,6 +27,26 @@ pub fn Batch.offer<T: std.Storable>(mut b: Batch<T>, move item: T) -> Option<Vec
 pub fn Batch.finish<T: std.Storable>(mut b: Batch<T>) -> Option<Vec<T>> {
     if b.held.is_empty() { return .None }
     .Some(std.mem.take(mut b.held))
+}
+
+/// `Batch` over a source. Built by `batch`.
+pub struct BatchSource<T, I> {
+    priv op: Batch<T>,
+    priv source: I,
+}
+
+/// The items of `source` in batches of `size`, in order.
+pub fn batch<T: std.Storable, I: std.Iter<T>>(move source: I, size: u64) -> BatchSource<T, I> requires size > 0 {
+    BatchSource { op: Batch.new(size), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<T>> std.Iter<Vec<T>> for BatchSource<T, I> {
+    fn next(mut s: Self) -> Option<Vec<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish()
+    }
 }
 
 /// Pulls `source` dry in batches of `size` and hands each batch to `sink`, in order. The next

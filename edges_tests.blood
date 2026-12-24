@@ -1,0 +1,157 @@
+namespace kvisl.tests
+
+/// Endless numbers. It counts each one in `pulled` so another thread can watch.
+priv struct Numbers {
+    at: u64 = 0,
+    pulled: view std.sync.Atomic<u64>,
+}
+
+/// A function of its own because of compiler finding 5 in CLAUDE.md.
+priv fn count_one(n: std.sync.Atomic<u64>) { let _ = n.fetch_add(1, .SeqCst) }
+
+/// Waits. A cancelled wait only ends early.
+priv fn pause(d: std.time.Duration) needs { std.tasks.Tasks } { let _ = try std.tasks.sleep(d) }
+
+impl std.Iter<u64> for Numbers {
+    fn next(mut s: Self) -> Option<u64> {
+        count_one(s.pulled)
+        s.at += 1
+        .Some(s.at - 1)
+    }
+}
+
+/// Sends `count` numbers through a channel of `bound` and reads them back.
+priv fn through(count: u64, bound: u64) -> (kvisl.Sent<u64>, Vec<u64>) needs { std.tasks.Tasks } {
+    let ch: std.sync.Channel<u64> = kvisl.channel(bound)
+    let result = scope {
+        let producer = fork {
+            let source = std.iter.range(0, count)
+            kvisl.send_all(mut source, ch.sink())
+        }
+        let got = all(kvisl.from_channel(ch))
+        (std.tasks.Task.join_ok(move producer), move got)
+    }
+    std.sync.Channel.release(move ch)
+    move result
+}
+
+test "a channel carries everything in order, whatever its bound" {
+    provide { std.tasks.PoolTasks } {
+        for bound in 1..6 {
+            for count in [0u64, 1, 5, 500] {
+                let (sent, got) = through(count, bound)
+                assert sent == .All { count }
+                assert got == [i for i in 0..count]
+            }
+        }
+    }
+}
+
+test "a slow consumer stops the producer within the bound" {
+    provide { std.tasks.PoolTasks } {
+        for bound in 1..6 {
+            let ch: std.sync.Channel<u64> = kvisl.channel(bound)
+            let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+            scope {
+                let producer = fork {
+                    let source = Numbers { pulled }
+                    kvisl.send_all(mut source, ch.sink())
+                }
+                let source = kvisl.from_channel(ch)
+                for taken in 0..50 {
+                    // Let the producer run as far as it can: the channel full, one item in hand.
+                    while pulled.load(.SeqCst) < taken + bound + 1 { pause(std.time.nanos(1000)) }
+                    // It would run past the bound here if nothing held it back.
+                    if taken % 10 == 0 { pause(std.time.millis(2)) }
+                    assert pulled.load(.SeqCst) == taken + bound + 1
+                    assert source.next() == .Some(taken)
+                }
+                std.sync.Channel.close(ch)
+                let _ = std.tasks.Task.join_ok(move producer)
+            }
+            std.sync.Channel.release(move ch)
+        }
+    }
+}
+
+test "closing the channel stops the producer, and every item is accounted for" {
+    provide { std.tasks.PoolTasks } {
+        for bound in 1..6 {
+            let ch: std.sync.Channel<u64> = kvisl.channel(bound)
+            let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+            scope {
+                let producer = fork {
+                    let source = Numbers { pulled }
+                    kvisl.send_all(mut source, ch.sink())
+                }
+                let first = kvisl.take(kvisl.from_channel(ch), 7)
+                let got = all(move first)
+                std.sync.Channel.close(ch)
+                let sent = std.tasks.Task.join_ok(move producer)
+                for x in all(kvisl.from_channel(ch)) { got.push(x) }
+                // What was read is a prefix, and the item in hand is the one right after it.
+                assert got == [i for i in 0..got.len()]
+                assert sent == .Stopped { count: got.len(), unsent: got.len() }
+                assert pulled.load(.SeqCst) == got.len() + 1
+            }
+            std.sync.Channel.release(move ch)
+        }
+    }
+}
+
+test "the consumer sees the end only when every producer is done" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<u64> = kvisl.channel(2)
+        let got = scope {
+            let producers = fork {
+                // Held so that the first producer to end cannot close the channel.
+                let hold = ch.sink()
+                let _ = all {
+                    { let evens = std.iter.range(0, 100); kvisl.send_all(mut evens, ch.sink()) },
+                    { let odds = std.iter.range(1000, 1100); kvisl.send_all(mut odds, ch.sink()) },
+                }
+                std.sync.Sink.release(move hold)
+            }
+            let got = all(kvisl.from_channel(ch))
+            std.tasks.Task.join_ok(move producers)
+            move got
+        }
+        assert [x for x in got if x < 1000] == [i for i in 0..100]
+        assert [x for x in got if x >= 1000] == [i for i in 1000..1100]
+        std.sync.Channel.release(move ch)
+    }
+}
+
+test "an unsent text item comes back whole" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<str>> = kvisl.channel(1)
+        scope {
+            let producer = fork {
+                let source = Words {}
+                kvisl.send_all(mut source, ch.sink())
+            }
+            let reader = kvisl.from_channel(ch)
+            assert reader.next() == .Some(kvisl.Stamped { at: 0, value: "word 0" })
+            std.sync.Channel.close(ch)
+            let sent = std.tasks.Task.join_ok(move producer)
+            let count: u64 = 1
+            while reader.next().is_some() { count += 1 }
+            assert sent == .Stopped { count, unsent: kvisl.Stamped { at: count, value: "word $count" } }
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+test "time operators carry text" {
+    let kept = all(kvisl.throttle(kvisl.take(Words {}, 5), 2))
+    assert [w.value.clone() for w in kept] == ["word 0", "word 2", "word 4"]
+}
+
+priv struct Words { at: u64 = 0 }
+
+impl std.Iter<kvisl.Stamped<str>> for Words {
+    fn next(mut s: Self) -> Option<kvisl.Stamped<str>> {
+        s.at += 1
+        .Some(kvisl.Stamped { at: s.at - 1, value: "word ${s.at - 1}" })
+    }
+}

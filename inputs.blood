@@ -1,0 +1,115 @@
+/// Sources made from two others: `merge`, `zip`, `merge_by_time`. Each holds at most one item per
+/// input, and never asks an input again once it has ended.
+namespace kvisl
+
+/// Two sources taken in turns. Built by `merge`.
+pub struct MergeSource<A, B> {
+    priv left: A,
+    priv right: B,
+    priv left_done: bool = false,
+    priv right_done: bool = false,
+    priv right_next: bool = false,
+}
+
+/// Every item of both inputs.
+///
+/// Order: one from `left`, one from `right`, and so on. When one input ends, the rest of the
+/// other follows. Items from the same input stay in order. It waits for the input whose turn it
+/// is, even if the other has an item ready.
+pub fn merge<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>>(move left: A, move right: B) -> MergeSource<A, B> {
+    MergeSource { left: move left, right: move right }
+}
+
+impl<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>> std.Iter<T> for MergeSource<A, B> {
+    fn next(mut m: Self) -> Option<T> {
+        while !m.left_done || !m.right_done {
+            let from_right = m.left_done || (m.right_next && !m.right_done)
+            m.right_next = !from_right
+            if from_right {
+                if move m.right.next() is .Some(item) { return .Some(move item) }
+                m.right_done = true
+            } else {
+                if move m.left.next() is .Some(item) { return .Some(move item) }
+                m.left_done = true
+            }
+        }
+        .None
+    }
+}
+
+/// Two sources in step. Built by `zip`.
+pub struct ZipSource<T, A, B> {
+    priv left: A,
+    priv right: B,
+    priv done: bool,
+    priv unpaired: Option<T>,
+}
+
+/// The first item of each input, then the second of each, until either input ends.
+///
+/// Order: pair `n` holds item `n` of both, and `left` is asked first. If `left` ends first,
+/// `right` is not asked again. If `right` ends first, one item of `left` has already been taken
+/// and has no partner: `take_unpaired` gives it back.
+pub fn zip<T: std.Storable, U: std.Storable, A: std.Iter<T>, B: std.Iter<U>>(move left: A, move right: B) -> ZipSource<T, A, B> {
+    ZipSource { left: move left, right: move right, done: false, unpaired: .None }
+}
+
+/// The item of `left` that was taken when `right` had already ended, if there is one.
+pub fn ZipSource.take_unpaired<T: std.Storable, A, B>(mut z: ZipSource<T, A, B>) -> Option<T> { std.mem.take(mut z.unpaired) }
+
+impl<T: std.Storable, U: std.Storable, A: std.Iter<T>, B: std.Iter<U>> std.Iter<(T, U)> for ZipSource<T, A, B> {
+    fn next(mut z: Self) -> Option<(T, U)> {
+        if z.done { return .None }
+        let .Some(a) = move z.left.next() else {
+            z.done = true
+            return .None
+        }
+        let .Some(b) = move z.right.next() else {
+            z.done = true
+            z.unpaired = .Some(move a)
+            return .None
+        }
+        .Some((move a, move b))
+    }
+}
+
+/// Two timed sources joined by time. Built by `merge_by_time`.
+pub struct MergeByTimeSource<T, A, B> {
+    priv left: A,
+    priv right: B,
+    priv left_done: bool,
+    priv right_done: bool,
+    priv left_head: Option<Stamped<T>>,
+    priv right_head: Option<Stamped<T>>,
+}
+
+/// Every item of both inputs, the earlier `at` first.
+///
+/// Order: if each input is in time order, so is the output. At equal times `left` goes first.
+/// Items from the same input always stay in order, so an input that goes back in time gives an
+/// output that does too, and nothing is discarded. It needs one item from each input that has
+/// not ended before it can answer.
+pub fn merge_by_time<T: std.Storable, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<T>>>(move left: A, move right: B) -> MergeByTimeSource<T, A, B> {
+    MergeByTimeSource { left: move left, right: move right, left_done: false, right_done: false, left_head: .None, right_head: .None }
+}
+
+impl<T: std.Storable, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for MergeByTimeSource<T, A, B> {
+    fn next(mut m: Self) -> Option<Stamped<T>> {
+        if !m.left_done && m.left_head.is_none() {
+            m.left_head = m.left.next()
+            m.left_done = m.left_head.is_none()
+        }
+        if !m.right_done && m.right_head.is_none() {
+            m.right_head = m.right.next()
+            m.right_done = m.right_head.is_none()
+        }
+        let left_first = match m.left_head {
+            .None => false,
+            .Some(a) => match m.right_head {
+                .None => true,
+                .Some(b) => a.at <= b.at,
+            },
+        }
+        if left_first { std.mem.take(mut m.left_head) } else { std.mem.take(mut m.right_head) }
+    }
+}

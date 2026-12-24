@@ -1,0 +1,65 @@
+namespace kvisl.tests
+
+/// A list as a source. `pulled` lets a test see how far it was read.
+pub struct ListSource<T> {
+    /// What is left, last item first.
+    pub rest: Vec<T>,
+    pub pulled: u64 = 0,
+}
+
+pub fn ListSource.new<T: std.Storable>(move xs: Vec<T>) -> ListSource<T> {
+    xs.reverse()
+    ListSource { rest: move xs }
+}
+
+impl<T: std.Storable> std.Iter<T> for ListSource<T> {
+    fn next(mut s: Self) -> Option<T> {
+        if s.rest.is_empty() { return .None }
+        s.pulled += 1
+        // Taken out and put back: the checker reads an item popped through `s` as a borrow of it.
+        let rest = std.mem.take(mut s.rest)
+        let item = (try rest.pop()).ok()
+        s.rest = move rest
+        move item
+    }
+}
+
+/// The numbers in `xs` as a source.
+pub fn list(move xs: Vec<u64>) -> ListSource<u64> { ListSource.new(move xs) }
+
+/// Pulls a source dry.
+pub fn all<T: std.Storable, I: std.Iter<T>>(move source: I) -> Vec<T> {
+    let out: Vec<T> = []
+    while move source.next() is .Some(x) { out.push(move x) }
+    out
+}
+
+/// Stamps each value with the time next to it.
+pub fn stamps(xs: [(u64, u64)]) -> Vec<kvisl.Stamped<u64>> {
+    let out: Vec<kvisl.Stamped<u64>> = []
+    for x in xs { out.push(kvisl.Stamped { at: x.0, value: x.1 }) }
+    out
+}
+
+/// Up to 40 stamped items. Time mostly moves on, sometimes stands still, and goes back if
+/// `back` is set. The value is the position, so every item is different.
+pub fn timed(mut t: std.Tape, back: bool) -> Vec<kvisl.Stamped<u64>> {
+    let at = t.pick(30)
+    let out: Vec<kvisl.Stamped<u64>> = []
+    for i in 0..t.pick(41) {
+        if back && t.pick(4) == 0 { at -= std.num.min(at, t.pick(25)) } else { at += t.pick(12) }
+        out.push(kvisl.Stamped { at, value: i })
+    }
+    out
+}
+
+/// The time each item counts as having: the latest seen up to it.
+pub fn effective(xs: [kvisl.Stamped<u64>]) -> Vec<u64> {
+    let high: u64 = 0
+    let out: Vec<u64> = []
+    for x in xs {
+        high = std.num.max(high, x.at)
+        out.push(high)
+    }
+    out
+}

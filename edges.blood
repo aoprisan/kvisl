@@ -1,0 +1,55 @@
+/// Where threads meet streams: a bounded `std.sync.Channel` on one side and a source on the other.
+///
+/// The producer runs `send_all` and the consumer pulls from `from_channel`. The channel holds at
+/// most its bound, and the producer holds one item more while it waits for room.
+///
+/// To cancel from the consumer, call `Channel.close`: the producer's `send_all` then stops and
+/// says so. Items already in the channel stay there to be read.
+namespace kvisl
+
+/// A channel that holds at most `bound` items. `std.sync.Channel.new(0)` has no bound, so use
+/// this instead.
+pub fn channel<T: std.Portable>(bound: u64) -> std.sync.Channel<T> requires bound > 0 { std.sync.Channel.new(bound) }
+
+/// Reads a channel as a source. Built by `from_channel`.
+pub struct ChannelSource<T> {
+    priv channel: view std.sync.Channel<T>,
+}
+
+/// The items of `channel`, in the order they were sent. `next` blocks until there is one. It ends
+/// when the channel is closed and empty, or when the task that reads it is cancelled.
+pub fn from_channel<T: std.Storable + std.Portable>(channel: std.sync.Channel<T>) -> ChannelSource<T> from { channel } {
+    ChannelSource { channel }
+}
+
+impl<T: std.Storable + std.Portable> std.Iter<T> for ChannelSource<T> {
+    fn next(mut s: Self) -> Option<T> { (try s.channel.recv()).ok() }
+}
+
+/// How `send_all` ended.
+@derive(Copy, Eq, Show)
+pub enum Sent<T> {
+    /// The source ended, and all `count` items were sent.
+    All { count: u64 },
+    /// The channel was closed, or the task cancelled, after `count` items. `unsent` had been
+    /// pulled from the source but not sent. Nothing after it was pulled.
+    Stopped { count: u64, unsent: T },
+}
+
+/// Pulls `source` and sends each item, waiting while the channel is full. The next item is not
+/// asked for until the last one is in the channel.
+///
+/// It releases `sink` when it returns. The last sink to be released closes the channel, so with
+/// several producers the consumer sees the end only when all of them are done.
+pub fn send_all<T: std.Storable + std.Portable, I: std.Iter<T>>(mut source: I, move sink: std.sync.Sink<T>) -> Sent<T> {
+    defer std.sync.Sink.release(move sink)
+    let count: u64 = 0
+    while move source.next() is .Some(item) {
+        match move sink.send(move item) {
+            .Ok(_) => { count += 1 }
+            .Err(.Closed { item }) => { return .Stopped { count, unsent: move item } }
+            .Err(.Full { item }) => { return .Stopped { count, unsent: move item } }
+        }
+    }
+    .All { count }
+}

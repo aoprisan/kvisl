@@ -24,7 +24,8 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 ## Design rules
 
 - Pull only. Any buffer has a bound that the caller chose.
-- A source is a `std.Iter<T>`. An operator is a struct with `offer(item)` and `finish()`.
+- A source is a `std.Iter<T>`. An operator is a struct with `offer(item)` and `finish()`, plus a source that wraps another (`dedup(source)`), which is how operators chain. See `docs/adr/0001-composition.md`.
+- Where an operator needs a function, it takes a struct that implements `Step`, never a stored closure.
 - Operators are pure. They never read a clock: time-based ones take the time with each item, so tests need no sleeping.
 - Threads meet streams only at the edges, through a bounded `std.sync.Channel`.
 - Errors are values in the stream or a `fails` row on the edge. Never drop an item silently: if an operator can discard, its name and docs say so.
@@ -32,8 +33,14 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 
 ## Compiler findings (0.0.22)
 
-- Closures cannot be stored in a struct, so a lazy `map(f)` value is impossible. `std/iter.blood` says the same about its own `Map` and `Filter`.
-- A shared `trait Stage<A, B>` is blocked for operators that keep items: without a bound the checker reports `view_escapes`, and with `A: std.Storable` it reports `unsupported construct: generic_trait`. That is why `Batch` has plain functions. Retry on every toolchain bump.
+Retry these on every toolchain bump.
+
+1. Closures cannot be stored in a struct, so a lazy `map(f)` value is impossible. A field of type `fn(u64) -> u64` checks, but `(m.f)(x)` is `not_built_yet: construct: malformed`. `Step` is the answer to both.
+2. A shared `trait Stage<A, B>` with `fn offer(mut s: Self, move item: A) -> Option<B> from {}` checks, and so does an impl for concrete types. A generic `impl<T: std.Storable>` that keeps or returns `item` is refused with `view_escapes`. Bounding the trait's own `A: std.Storable` gives `unsupported construct: generic_trait`, and a trait method with its own type parameter is `not_built_yet: trait_call`. Spelling the parameter `mut item: Option<A>` gets past the checker, but we do not rely on that.
+3. In generic code, a value cloned or popped through a `mut` parameter counts as a borrow of it, even with `T: std.Storable + std.Clone`: `fn f<T: std.Storable + std.Clone>(mut v: Vec<T>) -> Option<Vec<T>> { .Some(v.clone()) }` is `view_escapes`. Take the field out with `std.mem.take`, clone or pop the local, and put it back.
+4. A wrapped source that borrows (such as `take(from_channel(ch), 7)`) cannot go straight into a function that takes `move source`: `cannot_mutate_immutable_borrow`. Bind it with `let` first, then pass `move`.
+5. An atomic method on a `view std.sync.Atomic<u64>` field fails with `unsupported construct: invalid_bir (rule 44)`. Passing the field to a function that takes the atomic works.
+6. `@derive` of a trait with type parameters is `not_built_yet: trait_call`, so `std.meta` cannot generate a generic pipeline.
 
 ## Syntax that is easy to get wrong
 

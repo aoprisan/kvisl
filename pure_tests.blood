@@ -1,0 +1,127 @@
+namespace kvisl.tests
+
+/// Up to 40 items from a small alphabet, so that repeats are common.
+priv fn items(mut t: std.Tape) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..t.pick(41) { out.push(t.pick(4)) }
+    out
+}
+
+/// Counts how often it was asked.
+priv struct Counted { at: u64 = 0 }
+
+impl std.Iter<u64> for Counted {
+    fn next(mut c: Self) -> Option<u64> { c.at += 1; .Some(c.at - 1) }
+}
+
+priv struct Sum { total: u64 = 0 }
+
+impl kvisl.Step<u64, u64> for Sum {
+    fn step(mut s: Self, move item: u64) -> u64 { s.total += item; s.total }
+}
+
+test "dedup keeps the first of each run" {
+    assert all(kvisl.dedup(list([1, 1, 2, 2, 2, 1, 3]))) == [1, 2, 1, 3]
+    assert all(kvisl.dedup(list([]))).is_empty()
+}
+
+test "dedup works on owned items" {
+    let d: kvisl.Dedup<str> = kvisl.Dedup.new()
+    assert d.offer("a") == .Some("a")
+    assert d.offer("a").is_none()
+    assert d.offer("b") == .Some("b")
+    assert d.finish().is_none()
+}
+
+test "dedup equals the list version" {
+    verify.property(seed: 11, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let want: Vec<u64> = []
+        for i in 0..xs.len() { if i == 0 || xs[i] != xs[i - 1] { want.push(xs[i]) } }
+        all(kvisl.dedup(ListSource.new(xs.clone()))) == want
+    }
+}
+
+test "scan equals the list version" {
+    verify.property(seed: 12, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let want: Vec<u64> = []
+        for i in 0..xs.len() {
+            let sum: u64 = 0
+            for j in 0..=i { sum += xs[j] }
+            want.push(sum)
+        }
+        all(kvisl.scan(ListSource.new(xs.clone()), Sum {})) == want
+    }
+}
+
+test "take and skip split a list in two" {
+    verify.property(seed: 13, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let n = t.pick(45)
+        let head: Vec<u64> = []
+        let tail: Vec<u64> = []
+        for i in 0..xs.len() { if i < n { head.push(xs[i]) } else { tail.push(xs[i]) } }
+        all(kvisl.take(ListSource.new(xs.clone()), n)) == head && all(kvisl.skip(ListSource.new(xs.clone()), n)) == tail
+    }
+}
+
+test "take asks for exactly the items it gives" {
+    let source = kvisl.take(Counted {}, 3)
+    assert source.next() == .Some(0)
+    assert source.next() == .Some(1)
+    assert source.next() == .Some(2)
+    assert source.next().is_none()
+    assert source.next().is_none()
+    assert source.source.at == 3
+}
+
+test "the take operator discards what comes after" {
+    let t = kvisl.Take.new(1)
+    assert !t.is_done()
+    assert t.offer(7u64) == .Some(7)
+    assert t.is_done()
+    assert t.offer(8u64).is_none()
+}
+
+test "pairwise equals the list version" {
+    verify.property(seed: 14, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let want: Vec<(u64, u64)> = []
+        for i in 1..xs.len() { want.push((xs[i - 1], xs[i])) }
+        all(kvisl.pairwise(ListSource.new(xs.clone()))) == want
+    }
+}
+
+test "window slides by one and gives no short window" {
+    assert all(kvisl.window(list([1, 2, 3, 4]), 3)) == [[1, 2, 3], [2, 3, 4]]
+    assert all(kvisl.window(list([1, 2]), 3)).is_empty()
+}
+
+test "window equals the list version" {
+    verify.property(seed: 15, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let size = 1 + t.pick(6)
+        let want: Vec<Vec<u64>> = []
+        for i in 0..xs.len() { if i + size <= xs.len() { want.push(xs.slice(i, i + size)) } }
+        all(kvisl.window(ListSource.new(xs.clone()), size)) == want
+    }
+}
+
+test "batch as a source equals batches with a sink" {
+    verify.property(seed: 16, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let size = 1 + t.pick(6)
+        let want: Vec<Vec<u64>> = []
+        let source = ListSource.new(xs.clone())
+        kvisl.batches<u64, ListSource<u64>>(mut source, size) { move b => want.push(move b) }
+        all(kvisl.batch(ListSource.new(xs.clone()), size)) == want
+    }
+}
+
+test "four operators chain, and nothing is pulled before it is asked for" {
+    let chain = kvisl.batch(kvisl.take(kvisl.scan(kvisl.dedup(list([1, 1, 2, 3, 3, 4, 5])), Sum {}), 3), 2)
+    assert chain.next() == .Some([1, 3])
+    assert chain.next() == .Some([6])
+    assert chain.next().is_none()
+}
