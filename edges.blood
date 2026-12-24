@@ -1,10 +1,11 @@
 /// Where threads meet streams: a bounded `std.sync.Channel` on one side and a source on the other.
 ///
-/// The producer runs `send_all` and the consumer pulls from `from_channel`. The channel holds at
+/// The producer runs `send_all`, or `send_each` for several consumers, and a consumer pulls from
+/// `from_channel`. The channel holds at
 /// most its bound, and the producer holds one item more while it waits for room.
 ///
-/// To cancel from the consumer, call `Channel.close`: the producer's `send_all` then stops and
-/// says so. Items already in the channel stay there to be read.
+/// To cancel from the consumer, call `Channel.close`: the producer then stops, once no
+/// consumer is left, and says so. Items already in the channel stay there to be read.
 namespace kvisl
 
 /// A channel that holds at most `bound` items. `std.sync.Channel.new(0)` has no bound, so use
@@ -52,4 +53,49 @@ pub fn send_all<T: std.Storable + std.Portable, I: std.Iter<T>>(mut source: I, m
         }
     }
     .All { count }
+}
+
+/// How `send_each` ended.
+@derive(Eq, Show)
+pub struct SentEach<T> {
+    /// How many items each sink took, in the order the sinks were given.
+    pub counts: Vec<u64>,
+    /// `.None` if the source ended. Otherwise every channel was closed, and this item had been
+    /// pulled from the source but reached no one. Nothing after it was pulled.
+    pub unsent: Option<T>,
+}
+
+/// Pulls `source` and sends a copy of each item to every sink, in the order given. The next item
+/// is not asked for until all of them have the last one, so the slowest consumer sets the pace
+/// and no consumer is more than its own channel's bound and one item behind the source.
+///
+/// A consumer that closes its channel misses the rest, and the others go on. When all have
+/// closed, this stops.
+///
+/// Each consumer must read without waiting for another one: a thread that reads one channel to
+/// its end before it starts on the next will wait forever once the next one is full.
+///
+/// It releases the sinks when it returns, so that every consumer sees the end.
+pub fn send_each<T: std.Storable + std.Portable + std.Clone, I: std.Iter<T>>(mut source: I, move sinks: Vec<std.sync.Sink<T>>) -> SentEach<T> requires sinks.len() > 0 {
+    let counts: Vec<u64> = [0 for _ in 0..sinks.len()]
+    let open: Vec<bool> = [true for _ in 0..sinks.len()]
+    let unsent: Option<T> = .None
+    while move source.next() is .Some(item) {
+        let taken = false
+        for i in 0..sinks.len() {
+            if !open[i] { continue }
+            if sinks[i].send(item.clone()).is_ok() {
+                counts[i] += 1
+                taken = true
+            } else {
+                open[i] = false
+            }
+        }
+        if !taken {
+            unsent = .Some(move item)
+            break
+        }
+    }
+    sinks.drain_with { move sink => std.sync.Sink.release(move sink) }
+    SentEach { counts: move counts, unsent: move unsent }
 }

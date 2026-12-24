@@ -191,6 +191,91 @@ test "a quiet channel does not hold back the last result" {
     }
 }
 
+/// The sending ends of two channels.
+priv fn both(a: std.sync.Channel<u64>, b: std.sync.Channel<u64>) -> Vec<std.sync.Sink<u64>> {
+    let out = Vec.new_linear<std.sync.Sink<u64>>()
+    out.push_linear(a.sink())
+    out.push_linear(b.sink())
+    move out
+}
+
+test "send_each gives every consumer every item" {
+    provide { std.tasks.PoolTasks } {
+        for count in [0u64, 1, 5, 500] {
+            let a: std.sync.Channel<u64> = kvisl.channel(1)
+            let b: std.sync.Channel<u64> = kvisl.channel(4)
+            scope {
+                let producer = fork {
+                    let source = std.iter.range(0, count)
+                    kvisl.send_each(mut source, both(a, b))
+                }
+                let other = fork { all(kvisl.from_channel(b)) }
+                assert all(kvisl.from_channel(a)) == [i for i in 0..count]
+                assert std.tasks.Task.join_ok(move other) == [i for i in 0..count]
+                assert std.tasks.Task.join_ok(move producer) == kvisl.SentEach { counts: [count, count], unsent: .None }
+            }
+            std.sync.Channel.release(move a)
+            std.sync.Channel.release(move b)
+        }
+    }
+}
+
+test "the slowest consumer of send_each sets the pace" {
+    provide { std.tasks.PoolTasks } {
+        let slow: std.sync.Channel<u64> = kvisl.channel(2)
+        let fast: std.sync.Channel<u64> = kvisl.channel(50)
+        let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        scope {
+            let producer = fork {
+                let source = Numbers { pulled }
+                kvisl.send_each(mut source, both(slow, fast))
+            }
+            for taken in 0..20 {
+                // Room for 50 in the fast channel, but the slow one stops the source at 2 + 1.
+                while pulled.load(.SeqCst) < taken + 3 { pause(std.time.nanos(1000)) }
+                if taken % 5 == 0 { pause(std.time.millis(2)) }
+                assert pulled.load(.SeqCst) == taken + 3
+                assert (try slow.recv()).ok() == .Some(taken)
+            }
+            std.sync.Channel.close(slow)
+            std.sync.Channel.close(fast)
+            let _ = std.tasks.Task.join_ok(move producer)
+        }
+        std.sync.Channel.release(move slow)
+        std.sync.Channel.release(move fast)
+    }
+}
+
+test "send_each goes on without a consumer that leaves, and stops after the last" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = kvisl.channel(1)
+        let b: std.sync.Channel<u64> = kvisl.channel(1)
+        let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        scope {
+            let producer = fork {
+                let source = Numbers { pulled }
+                kvisl.send_each(mut source, both(a, b))
+            }
+            // The first consumer leaves at once.
+            std.sync.Channel.close(a)
+            let first = kvisl.take(kvisl.from_channel(b), 100)
+            let got = all(move first)
+            std.sync.Channel.close(b)
+            let sent = std.tasks.Task.join_ok(move producer)
+            for x in all(kvisl.from_channel(b)) { got.push(x) }
+            assert got == [i for i in 0..got.len()]
+            assert got.len() >= 100
+            // The items that `a` took before it closed are still there to be read.
+            assert all(kvisl.from_channel(a)).len() == sent.counts[0]
+            assert sent.counts[1] == got.len()
+            assert sent.unsent == .Some(got.len())
+            assert pulled.load(.SeqCst) == got.len() + 1
+        }
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
 test "time operators carry text" {
     let kept = all(kvisl.throttle(kvisl.take(Words {}, 5), 2))
     assert [w.value.clone() for w in kept] == ["word 0", "word 2", "word 4"]
