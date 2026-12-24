@@ -504,6 +504,124 @@ test "send_or_discard stops when the consumer has left" {
     }
 }
 
+test "several producers can share one channel, and items come in order of arrival" {
+    provide { std.tasks.PoolTasks } {
+        for bound in [1u64, 8] {
+            let ch: std.sync.Channel<u64> = kvisl.channel(bound)
+            // Keeps the channel open until every producer is done, however late one starts.
+            let guard = ch.sink()
+            scope {
+                let consumer = fork { all(kvisl.from_channel(ch)) }
+                let one = fork {
+                    let source = std.iter.range(0, 300)
+                    kvisl.send_all(mut source, ch.sink())
+                }
+                let two = fork {
+                    let source = std.iter.range(1000, 1300)
+                    kvisl.send_all(mut source, ch.sink())
+                }
+                assert std.tasks.Task.join_ok(move one) == .All { count: 300 }
+                assert std.tasks.Task.join_ok(move two) == .All { count: 300 }
+                std.sync.Sink.release(move guard)
+                let got = std.tasks.Task.join_ok(move consumer)
+                // Nothing is lost, and each producer's own items are in order.
+                assert [x for x in got if x < 1000] == [i for i in 0..300]
+                assert [x for x in got if x >= 1000] == [i for i in 1000..1300]
+            }
+            std.sync.Channel.release(move ch)
+        }
+    }
+}
+
+test "a quiet producer does not hold up the others" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<u64> = kvisl.channel(2)
+        // This producer has its sink but sends nothing yet. `merge` would wait for it.
+        let quiet = ch.sink()
+        scope {
+            let one = fork {
+                let source = std.iter.range(0, 5)
+                kvisl.send_all(mut source, ch.sink())
+            }
+            let source = kvisl.from_channel(ch)
+            for i in 0..5 { assert source.next() == .Some(i) }
+            std.tasks.Task.join_ok(move one)
+            assert !ch.is_closed()
+            std.sync.Sink.release(move quiet)
+            assert source.next().is_none()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+test "a sink made after the last one has gone finds the channel closed, as the docs say" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<u64> = kvisl.channel(9)
+        scope {
+            let one = fork {
+                let source = std.iter.range(0, 3)
+                kvisl.send_all(mut source, ch.sink())
+            }
+            assert std.tasks.Task.join_ok(move one) == .All { count: 3 }
+            let two = fork {
+                let source = std.iter.range(10, 13)
+                kvisl.send_all(mut source, ch.sink())
+            }
+            assert std.tasks.Task.join_ok(move two) == .Stopped { count: 0, unsent: 10 }
+            assert all(kvisl.from_channel(ch)) == [0, 1, 2]
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+/// One worker: reads its own channel and sends squares to the shared one.
+priv fn worker(ch: std.sync.Channel<u64>, out: std.sync.Channel<u64>) {
+    let source = kvisl.scan(kvisl.from_channel(ch), Square {})
+    let _ = kvisl.send_all(mut source, out.sink())
+}
+
+priv struct Square {}
+
+impl kvisl.Step<u64, u64> for Square {
+    fn step(mut _f: Self, move item: u64) -> u64 { item * item }
+}
+
+test "send_by to workers and back through one channel does not get stuck" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = kvisl.channel(1)
+        let b: std.sync.Channel<u64> = kvisl.channel(1)
+        let done: std.sync.Channel<u64> = kvisl.channel(1)
+        let guard = done.sink()
+        scope {
+            let consumer = fork { all(kvisl.from_channel(done)) }
+            let one = fork { worker(a, done) }
+            let two = fork { worker(b, done) }
+            // All items go to one worker for a while, which is what gets a merge of `a` and `b` stuck.
+            let producer = fork {
+                let source = std.iter.range(0, 200)
+                kvisl.send_by(mut source, both(a, b), Hundreds {})
+            }
+            let _ = std.tasks.Task.join_ok(move producer)
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+            std.sync.Sink.release(move guard)
+            let got = std.tasks.Task.join_ok(move consumer)
+            got.sort()
+            assert got == [i * i for i in 0..200]
+        }
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+        std.sync.Channel.release(move done)
+    }
+}
+
+/// 0 to 99 have one key, and 100 to 199 another.
+priv struct Hundreds {}
+
+impl kvisl.Route<u64> for Hundreds {
+    fn key(mut _f: Self, item: u64) -> u64 { item / 100 }
+}
+
 test "time operators carry text" {
     let kept = all(kvisl.throttle(kvisl.take(Words {}, 5), 2))
     assert [w.value.clone() for w in kept] == ["word 0", "word 2", "word 4"]

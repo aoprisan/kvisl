@@ -33,9 +33,10 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 
 | Kind | Operators |
 |---|---|
-| Items | `dedup`, `distinct`, `scan`, `filter`, `take`, `take_while`, `skip`, `skip_while`, `until_error`, `pairwise`, `window`, `batch`, `flatten` |
+| Items | `dedup`, `distinct`, `scan`, `filter`, `take`, `take_while`, `skip`, `skip_while`, `until_error`, `recover`, `pairwise`, `window`, `batch`, `flatten` |
 | Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
-| Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest` |
+| Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest`, `combine_latest` |
+| One result | `fold` |
 | Live | `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
 | Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_each`, `send_by` |
 
@@ -49,6 +50,8 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - `quiet` reports the times when nothing came, and discards the items. `quiet_live` reports a silence while it still lasts, such as a sensor that has stopped.
 - For a stream that mixes sensors, `changes_by` keeps a reading only if its value differs from the last one of the same sensor, and `quiet_by` finds the sensors that have stopped while others go on. Both watch at most `max_keys` keys. If `quiet_by` had to forget one, `forgotten` says so.
 - `resample` gives the newest value at even times, such as every minute, and repeats it if nothing came. A sensor that has stopped looks steady there: use `quiet` to find it.
+- `recover` goes on after an error with another source, for a retry or a fallback. Your struct gets the error and the number of values so far, and decides when to give up.
+- `combine_latest` gives a pair each time either input has a new item. `with_latest` does so only for the left one.
 - `tumbling` splits at fixed times. `sessions` splits where nothing happened for a while.
 - `reorder(source, wait, max)` puts late items back in time order. Use it before `tumbling` or `merge_by_time` if items can arrive late.
 - Time operators never read a clock. They answer when the next item, or the end, shows that time has passed. For a channel that may go quiet, start with `from_channel_live` and a `_live` operator:
@@ -64,9 +67,28 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
 - `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
 - To merge several channels, start with `MergeAllByTimeSource.new()` or `MergeAllSource.new()` and `add` each `from_channel(ch)`. The list forms take only sources that borrow nothing.
-- Do not join the channels of one `send_by` again with `merge_all` or `merge_all_by_time`. The merge can wait for an empty channel while the producer waits for a full one. Use them for inputs that each have their own producer.
+- Do not join the channels of one `send_by` again with `merge_all` or `merge_all_by_time`. The merge can wait for an empty channel while the producer waits for a full one. Use them for inputs that each have their own producer, or let a worker for each channel send into one shared channel, as below.
 
 The operators with one input, except `flatten`, also exist as plain values (`kvisl.Dedup.new()`, then `offer` and `finish`) for code that pushes items itself.
+
+### Several producers, one consumer
+
+`merge` takes turns and waits for a quiet input. To get items in order of arrival, let every producer send into the same channel. It closes when its last sink goes, so keep one as a guard until all producers are done:
+
+```blood
+let guard = ch.sink()
+scope {
+    let consumer = fork { read(ch) }                          // pulls from kvisl.from_channel(ch)
+    let one = fork { kvisl.send_all(mut kitchen, ch.sink()) }
+    let two = fork { kvisl.send_all(mut garage, ch.sink()) }
+    let _ = std.tasks.Task.join_ok(move one)
+    let _ = std.tasks.Task.join_ok(move two)
+    std.sync.Sink.release(move guard)
+    std.tasks.Task.join_ok(move consumer)
+}
+```
+
+This is a sketch: `edges_tests.blood` has complete versions, one of them with `send_by` and a worker for each key.
 
 ### Chains over a channel
 
@@ -77,7 +99,7 @@ let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000_000, clock)
 let windows = kvisl.TumblingLiveSource { op: kvisl.Tumbling.new<u64>(60 * SECOND, 1000), source: move ordered }
 ```
 
-Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `until_error`, `flatten`, `reorder`, `tumbling_fold_by`, `hopping_fold`, `quiet_by` and the operators with several inputs cannot be written as literals, so for them this is the only way.
+Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `until_error`, `recover`, `flatten`, `reorder`, `tumbling_fold_by`, `hopping_fold`, `quiet_by` and the operators with several inputs cannot be written as literals, so for them this is the only way.
 
 ## Speed
 

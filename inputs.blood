@@ -1,6 +1,6 @@
 /// Sources made from several others: `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`,
-/// `merge_all_by_time`, `with_latest`. Each holds a fixed number of items per input: `with_latest`
-/// two, the others at most one. None asks an input again once it has ended.
+/// `merge_all_by_time`, `with_latest`, `combine_latest`. Each holds a fixed number of items per
+/// input: the last two hold two, the others at most one. None asks an input again once it has ended.
 namespace kvisl
 
 /// Two sources taken in turns. Built by `merge`.
@@ -303,5 +303,77 @@ impl<T: std.Storable, U: std.Storable + std.Clone, A: std.Iter<Stamped<T>>, B: s
         let out = latest.clone()
         s.latest = move latest
         .Some((move item, move out))
+    }
+}
+
+/// The newest items of two timed sources. Built by `combine_latest`.
+pub struct CombineLatestSource<T, U, A, B> {
+    priv left: A,
+    priv right: B,
+    priv left_done: bool,
+    priv right_done: bool,
+    /// The next item of each input, once it has been asked for.
+    priv left_head: Option<Stamped<T>>,
+    priv right_head: Option<Stamped<U>>,
+    /// The newest item of each input.
+    priv left_last: Option<Stamped<T>>,
+    priv right_last: Option<Stamped<U>>,
+}
+
+/// The newest item of each input, every time either of them has a new one. It starts when both
+/// have given one. What came before that and was replaced is discarded.
+///
+/// Order: by time, as in `merge_by_time`. At equal times `left` goes first, and gives a pair of
+/// its own, so two items at the same time give two pairs. Each input should be in time order.
+///
+/// When one input ends, its last item goes on being used. If an input ends without any item,
+/// nothing comes out, but the other one is still read to its end.
+///
+/// To know which item is earlier it needs one from each input that has not ended, so an input that
+/// is quiet holds up the other. For one output per item of `left` only, use `with_latest`.
+pub fn combine_latest<T: std.Storable + std.Clone, U: std.Storable + std.Clone, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<U>>>(move left: A, move right: B) -> CombineLatestSource<T, U, A, B> {
+    CombineLatestSource {
+        left: move left, right: move right,
+        left_done: false, right_done: false,
+        left_head: .None, right_head: .None, left_last: .None, right_last: .None,
+    }
+}
+
+impl<T: std.Storable + std.Clone, U: std.Storable + std.Clone, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<U>>> std.Iter<(Stamped<T>, Stamped<U>)> for CombineLatestSource<T, U, A, B> {
+    fn next(mut c: Self) -> Option<(Stamped<T>, Stamped<U>)> {
+        loop {
+            if !c.left_done && c.left_head.is_none() {
+                c.left_head = c.left.next()
+                c.left_done = c.left_head.is_none()
+            }
+            if !c.right_done && c.right_head.is_none() {
+                c.right_head = c.right.next()
+                c.right_done = c.right_head.is_none()
+            }
+            let left_first = match c.left_head {
+                .None => {
+                    if c.right_head.is_none() { return .None }
+                    false
+                }
+                .Some(a) => match c.right_head {
+                    .None => true,
+                    .Some(b) => a.at <= b.at,
+                },
+            }
+            if left_first { c.left_last = std.mem.take(mut c.left_head) } else { c.right_last = std.mem.take(mut c.right_head) }
+            if c.left_last.is_some() && c.right_last.is_some() {
+                // Taken out and put back because of compiler finding 3 in CLAUDE.md.
+                let left = std.mem.take(mut c.left_last)
+                let right = std.mem.take(mut c.right_last)
+                let a = left.clone()
+                let b = right.clone()
+                c.left_last = move left
+                c.right_last = move right
+                let .Some(x) = move a else { return .None }
+                let .Some(y) = move b else { return .None }
+                return .Some((move x, move y))
+            }
+            continue()
+        }
     }
 }

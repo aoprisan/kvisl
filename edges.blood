@@ -1,5 +1,8 @@
 /// Where threads meet streams: a bounded `std.sync.Channel` on one side and a source on the other.
 ///
+/// Several producers can send into one channel. It closes when its last sink goes, so keep one sink
+/// until all producers are done. Otherwise one that starts late may find it closed.
+///
 /// The producer runs `send_all`, or `send_each` or `send_by` for several consumers, and a consumer pulls from
 /// `from_channel`. The channel holds at
 /// most its bound, and the producer holds one item more while it waits for room.

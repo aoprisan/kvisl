@@ -1,5 +1,6 @@
 /// Operators that look only at the items: `Dedup`, `Distinct`, `Scan`, `Filter`, `Take`, `TakeWhile`,
-/// `Skip`, `SkipWhile`, `Pairwise`, `Window`, and the source `until_error`.
+/// `Skip`, `SkipWhile`, `Pairwise`, `Window`, and the sources `until_error` and
+/// `recover`.
 namespace kvisl
 
 /// Discards an item that equals the one just before it. The first of each run is kept.
@@ -446,5 +447,66 @@ impl<T: std.Storable, E: std.Storable, I: std.Iter<std.Result<T, E>>> std.Iter<T
                 .None
             }
         }
+    }
+}
+
+/// Says how to go on after an error, for `recover`.
+pub trait Recover<E, I> {
+    /// Gives the source to go on with, or `.None` to give up. `given` is how many values have come
+    /// out so far, from all sources, so that a new source can start after them. To limit the
+    /// number of tries, count them in your own fields.
+    fn after(mut f: Self, error: E, given: u64) -> Option<I> from {}
+}
+
+/// Goes on with another source after an error. Built by `recover`.
+pub struct RecoverSource<E, F, I> {
+    priv source: I,
+    priv f: F,
+    priv given: u64,
+    priv done: bool,
+    priv error: Option<E>,
+}
+
+/// The values of `source`. At an error it asks `f` for another source, and goes on with the values
+/// of that one. This covers both a retry and a fallback.
+///
+/// If `f` gives up, the stream ends, and `take_error` gives the error, as for `until_error`. Errors
+/// that `f` did find a source for are not kept: `f` sees each of them. What was left in the source
+/// that failed is discarded.
+///
+/// It does not wait between tries, and never stops if `f` never gives up and every source fails.
+/// All sources have one type, and `f` cannot give one that reads from a channel, because it must
+/// own what it gives.
+pub fn recover<T: std.Storable, E: std.Storable, F: Recover<E, I>, I: std.Iter<std.Result<T, E>>>(move source: I, move f: F) -> RecoverSource<E, F, I> {
+    RecoverSource { source: move source, f: move f, given: 0, done: false, error: .None }
+}
+
+/// The error at which `f` gave up. `.None` if the stream just ended, has not ended yet, or if the
+/// error was taken already.
+pub fn RecoverSource.take_error<E: std.Storable, F, I>(mut s: RecoverSource<E, F, I>) -> Option<E> { std.mem.take(mut s.error) }
+
+impl<T: std.Storable, E: std.Storable, F: Recover<E, I>, I: std.Iter<std.Result<T, E>>> std.Iter<T> for RecoverSource<E, F, I> {
+    fn next(mut s: Self) -> Option<T> {
+        while !s.done {
+            let .Some(result) = move s.source.next() else {
+                s.done = true
+                break
+            }
+            match move result {
+                .Ok(value) => {
+                    s.given += 1
+                    return .Some(move value)
+                }
+                .Err(error) => {
+                    if move s.f.after(error, s.given) is .Some(source) {
+                        s.source = move source
+                    } else {
+                        s.done = true
+                        s.error = .Some(move error)
+                    }
+                }
+            }
+        }
+        .None
     }
 }
