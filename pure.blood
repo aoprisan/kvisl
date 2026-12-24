@@ -1,4 +1,5 @@
-/// Operators that look only at the items: `Dedup`, `Scan`, `Filter`, `Take`, `Skip`, `Pairwise`, `Window`.
+/// Operators that look only at the items: `Dedup`, `Scan`, `Filter`, `Take`, `TakeWhile`,
+/// `Skip`, `Pairwise`, `Window`.
 namespace kvisl
 
 /// Discards an item that equals the one just before it. The first of each run is kept.
@@ -76,7 +77,7 @@ impl<A: std.Storable, B: std.Storable, F: Step<A, B>, I: std.Iter<A>> std.Iter<B
     }
 }
 
-/// The question a `Filter` asks of each item: a named function that may keep state in its own
+/// The question that `Filter` and `TakeWhile` ask of an item: a named function that may keep state in its own
 /// fields. It only reads the item, so the item goes on unchanged.
 pub trait Keep<T> {
     fn keep(mut f: Self, item: T) -> bool
@@ -154,6 +155,58 @@ impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for TakeSource<T, I> {
         if s.op.is_done() { return .None }
         let .Some(item) = move s.source.next() else { return .None }
         s.op.offer(move item)
+    }
+}
+
+/// Keeps items until a `Keep` first says no, then discards that item and all after it.
+pub struct TakeWhile<F> {
+    priv f: F,
+    priv done: bool,
+}
+
+pub fn TakeWhile.new<F>(move f: F) -> TakeWhile<F> { TakeWhile { f: move f, done: false } }
+
+pub fn TakeWhile.offer<T: std.Storable, F: Keep<T>>(mut t: TakeWhile<F>, move item: T) -> Option<T> {
+    if t.done || !t.f.keep(item) {
+        t.done = true
+        return .None
+    }
+    .Some(move item)
+}
+
+/// Always `.None`: `TakeWhile` holds nothing back.
+pub fn TakeWhile.finish<T: std.Storable, F>(mut _t: TakeWhile<F>) -> Option<T> { .None }
+
+/// Whether every later item would be discarded. A caller should then stop pulling its source.
+pub fn TakeWhile.is_done<F>(t: TakeWhile<F>) -> bool { t.done }
+
+/// `TakeWhile` over a source. Built by `take_while`.
+pub struct TakeWhileSource<T, F, I> {
+    priv op: TakeWhile<F>,
+    priv source: I,
+    priv stopper: Option<T>,
+}
+
+/// The items of `source` before the first one that `f` says no to. It then ends and asks neither
+/// `source` nor `f` again, so an endless source is fine if `f` says no at some point.
+///
+/// The item that got the no has already been taken from `source`. It is not discarded:
+/// `take_stopper` gives it back.
+pub fn take_while<T: std.Storable, F: Keep<T>, I: std.Iter<T>>(move source: I, move f: F) -> TakeWhileSource<T, F, I> {
+    TakeWhileSource { op: TakeWhile.new(move f), source: move source, stopper: .None }
+}
+
+/// The item that `f` said no to. `.None` if `source` ended first, or if it was taken already.
+pub fn TakeWhileSource.take_stopper<T: std.Storable, F, I>(mut s: TakeWhileSource<T, F, I>) -> Option<T> { std.mem.take(mut s.stopper) }
+
+impl<T: std.Storable, F: Keep<T>, I: std.Iter<T>> std.Iter<T> for TakeWhileSource<T, F, I> {
+    fn next(mut s: Self) -> Option<T> {
+        if s.op.done { return .None }
+        let .Some(item) = move s.source.next() else { return .None }
+        if s.op.f.keep(item) { return .Some(move item) }
+        s.op.done = true
+        s.stopper = .Some(move item)
+        .None
     }
 }
 
