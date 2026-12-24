@@ -33,13 +33,13 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 
 | Kind | Operators |
 |---|---|
-| Items | `dedup`, `scan`, `take`, `skip`, `pairwise`, `window`, `batch` |
+| Items | `dedup`, `scan`, `filter`, `take`, `skip`, `pairwise`, `window`, `batch` |
 | Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, over `Stamped<T>` |
 | Two inputs | `merge`, `zip`, `merge_by_time` |
 | Threads | `channel`, `from_channel`, `send_all` |
 
 - Every buffer has a bound that you choose. `tumbling` gives a window that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
-- `dedup`, `skip`, `throttle`, `debounce` and `sample` discard items, and say so in their docs.
+- `dedup`, `filter`, `skip`, `throttle`, `debounce` and `sample` discard items, and say so in their docs.
 - Time operators never read a clock. They answer when the next item, or the end, shows that time has passed.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
 

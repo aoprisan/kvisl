@@ -12,5 +12,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 6. **Model.** A `verify` model of producer, bounded channel and consumer: nothing lost, nothing duplicated, no deadlock when either side stops first.
 7. **Release.** README with a sensor pipeline example (dedup, one-minute average, alarm), benchmarks against a hand-written loop, tag `v0.1.0`.
 8. **Folding windows.** Done. `Fold` and `tumbling_fold`: one result per window without storing its items. Checked against `tumbling` with a property test.
+9. **Filter.** Done. `Keep` and `filter`: only the items that match, for any owned type. Checked against the list version with a property test.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.

@@ -1,4 +1,4 @@
-/// Operators that look only at the items: `Dedup`, `Scan`, `Take`, `Skip`, `Pairwise`, `Window`.
+/// Operators that look only at the items: `Dedup`, `Scan`, `Filter`, `Take`, `Skip`, `Pairwise`, `Window`.
 namespace kvisl
 
 /// Discards an item that equals the one just before it. The first of each run is kept.
@@ -73,6 +73,48 @@ impl<A: std.Storable, B: std.Storable, F: Step<A, B>, I: std.Iter<A>> std.Iter<B
     fn next(mut s: Self) -> Option<B> {
         let .Some(item) = move s.source.next() else { return .None }
         s.op.offer(move item)
+    }
+}
+
+/// The question a `Filter` asks of each item: a named function that may keep state in its own
+/// fields. It only reads the item, so the item goes on unchanged.
+pub trait Keep<T> {
+    fn keep(mut f: Self, item: T) -> bool
+}
+
+/// Keeps the items that a `Keep` says yes to and discards the others.
+pub struct Filter<F> {
+    priv f: F,
+}
+
+pub fn Filter.new<F>(move f: F) -> Filter<F> { Filter { f: move f } }
+
+pub fn Filter.offer<T: std.Storable, F: Keep<T>>(mut k: Filter<F>, move item: T) -> Option<T> {
+    if !k.f.keep(item) { return .None }
+    .Some(move item)
+}
+
+/// Always `.None`: `Filter` holds nothing back.
+pub fn Filter.finish<T: std.Storable, F>(mut _k: Filter<F>) -> Option<T> { .None }
+
+/// `Filter` over a source. Built by `filter`.
+pub struct FilterSource<T, F, I> {
+    priv op: Filter<F>,
+    priv source: I,
+}
+
+/// The items of `source` that `f` says yes to, in order. The others are discarded. `f` is asked
+/// once per item, also about those it turns down.
+pub fn filter<T: std.Storable, F: Keep<T>, I: std.Iter<T>>(move source: I, move f: F) -> FilterSource<T, F, I> {
+    FilterSource { op: Filter.new(move f), source: move source }
+}
+
+impl<T: std.Storable, F: Keep<T>, I: std.Iter<T>> std.Iter<T> for FilterSource<T, F, I> {
+    fn next(mut s: Self) -> Option<T> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        .None
     }
 }
 
