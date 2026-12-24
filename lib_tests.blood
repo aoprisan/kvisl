@@ -23,3 +23,50 @@ test "batching loses nothing and keeps order" {
         ok
     }
 }
+
+test "flatten gives the items in order and skips empty lists" {
+    let lists: Vec<Vec<u64>> = [[], [1, 2], [], [], [3], []]
+    assert all(kvisl.flatten(ListSource.new(move lists))) == [1, 2, 3]
+    let none: Vec<Vec<u64>> = [[], []]
+    assert all(kvisl.flatten(ListSource.new(move none))).is_empty()
+}
+
+test "flatten asks for a list only when the last one is used up" {
+    let lists: Vec<Vec<u64>> = [[1, 2], [3]]
+    let source = kvisl.flatten(ListSource.new(move lists))
+    assert source.source.pulled == 0
+    assert source.next() == .Some(1)
+    assert source.next() == .Some(2)
+    assert source.source.pulled == 1
+    assert source.next() == .Some(3)
+    assert source.next().is_none()
+    assert source.next().is_none()
+}
+
+test "flatten moves owned items" {
+    let lists: Vec<Vec<str>> = [["a", "b"], ["c"]]
+    assert all(kvisl.flatten(ListSource.new(move lists))) == ["a", "b", "c"]
+}
+
+test "flatten equals the list version" {
+    verify.property(seed: 6, trials: 300) { mut t =>
+        let lists: Vec<Vec<u64>> = []
+        let want: Vec<u64> = []
+        for _ in 0..t.pick(12) {
+            let xs: Vec<u64> = []
+            for _ in 0..t.pick(5) {
+                xs.push(want.len())
+                want.push(want.len())
+            }
+            lists.push(move xs)
+        }
+        all(kvisl.flatten(ListSource.new(move lists))) == want
+    }
+}
+
+test "flatten undoes batch" {
+    verify.property(seed: 7, trials: 200) { mut t =>
+        let n = t.pick(50)
+        all(kvisl.flatten(kvisl.batch(std.iter.range(0, n), 1 + t.pick(9)))) == [i for i in 0..n]
+    }
+}

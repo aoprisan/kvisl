@@ -122,6 +122,24 @@ test "the consumer sees the end only when every producer is done" {
     }
 }
 
+test "batches cross the edge and come apart on the other side" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<Vec<u64>> = kvisl.channel(2)
+        scope {
+            let producer = fork {
+                let source = kvisl.batch(std.iter.range(0, 1000), 64)
+                kvisl.send_all(mut source, ch.sink())
+            }
+            let items = kvisl.flatten(kvisl.from_channel(ch))
+            let got = all(move items)
+            assert got == [i for i in 0..1000]
+            // 15 full batches and one of 40.
+            assert std.tasks.Task.join_ok(move producer) == .All { count: 16 }
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
 test "an unsent text item comes back whole" {
     provide { std.tasks.PoolTasks } {
         let ch: std.sync.Channel<kvisl.Stamped<str>> = kvisl.channel(1)

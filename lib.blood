@@ -60,3 +60,34 @@ pub fn batches<T: std.Storable, I: std.Iter<T>>(mut source: I, size: u64, sink: 
     }
     if move b.finish() is .Some(out) { sink(move out) }
 }
+
+/// Lists taken apart into their items. Built by `flatten`.
+pub struct FlattenSource<T, I> {
+    priv source: I,
+    /// What is left of the current list, last item first.
+    priv rest: Vec<T>,
+}
+
+/// The items of each list in `source`, in order. Empty lists give nothing. This undoes `batch`.
+///
+/// It holds one list at a time, so its buffer is as large as the largest list that `source`
+/// gives, and it asks for the next list only when the last one is used up. It has no `offer`,
+/// because one list gives many items.
+pub fn flatten<T: std.Storable, I: std.Iter<Vec<T>>>(move source: I) -> FlattenSource<T, I> {
+    FlattenSource { source: move source, rest: [] }
+}
+
+impl<T: std.Storable, I: std.Iter<Vec<T>>> std.Iter<T> for FlattenSource<T, I> {
+    fn next(mut s: Self) -> Option<T> {
+        // Taken out and put back: the checker reads an item popped through `s` as a borrow of it.
+        let rest = std.mem.take(mut s.rest)
+        while rest.is_empty() {
+            let .Some(list) = move s.source.next() else { return .None }
+            rest = move list
+            rest.reverse()
+        }
+        let item = (try rest.pop()).ok()
+        s.rest = move rest
+        move item
+    }
+}
