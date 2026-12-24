@@ -1,5 +1,5 @@
 /// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `Tumbling`,
-/// `TumblingFold`, `Sessions`.
+/// `TumblingFold`, `Sessions`, and the source `reorder`.
 ///
 /// None of them reads a clock. Time moves only when an item arrives, so an operator that is
 /// waiting for time to pass answers when the next item shows that it has, or at `finish`. A
@@ -401,5 +401,56 @@ impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Session<T>> for Sessions
             if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
         }
         s.op.finish()
+    }
+}
+
+/// Puts late items back in their place. Built by `reorder`.
+pub struct ReorderSource<T, I> {
+    priv source: I,
+    priv wait: u64,
+    priv max: u64,
+    priv clock: Watermark,
+    /// The latest time seen.
+    priv latest: u64,
+    /// In time order. At equal times, in order of arrival.
+    priv held: Vec<Stamped<T>>,
+    priv done: bool,
+}
+
+/// The items of `source` in time order, as far as waiting for late ones allows. Put it before an
+/// operator that needs time order, such as `merge_by_time` or `tumbling`.
+///
+/// Each item is held until one that is at least `wait` newer arrives, or the input ends. If no item
+/// comes more than `wait` later than the newest before it, and the bound is never reached, the
+/// output is in time order, and items with the same time stay in order of arrival.
+///
+/// It holds at most `max` items. When it is full, the earliest comes out before the next item is
+/// asked for. Nothing is discarded: an item that is too late still comes out, after newer ones.
+pub fn reorder<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, wait: u64, max: u64) -> ReorderSource<T, I> requires max > 0 {
+    ReorderSource { source: move source, wait, max, clock: Watermark {}, latest: 0, held: [], done: false }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ReorderSource<T, I> {
+    fn next(mut r: Self) -> Option<Stamped<T>> {
+        while !r.done && r.held.len() < r.max {
+            // What is held never has a time after `latest`.
+            if !r.held.is_empty() && r.latest - r.held[0].at >= r.wait { break }
+            if move r.source.next() is .Some(item) {
+                r.latest = seen(mut r.clock, item.at)
+                // From the end, because most items are not late.
+                let place = r.held.len()
+                while place > 0 && r.held[place - 1].at > item.at { place -= 1 }
+                let put = (try r.held.insert(place, move item)).is_ok()
+                assert put
+            } else {
+                r.done = true
+            }
+        }
+        if r.held.is_empty() { return .None }
+        // Taken out and put back because of compiler finding 3 in CLAUDE.md.
+        let held = std.mem.take(mut r.held)
+        let first = (try held.remove(0)).ok()
+        r.held = move held
+        first
     }
 }

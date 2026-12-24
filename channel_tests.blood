@@ -224,3 +224,12 @@ test "sessions_live over a channel" {
         std.sync.Channel.release(move a)
     }
 }
+
+test "reorder over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(5, 1), (3, 2), (20, 3), (18, 4)]))
+        let source = kvisl.reorder(kvisl.from_channel(a), 5, 10)
+        assert all(move source) == stamps([(3, 2), (5, 1), (18, 4), (20, 3)])
+        std.sync.Channel.release(move a)
+    }
+}

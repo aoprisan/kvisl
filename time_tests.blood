@@ -300,3 +300,90 @@ test "advance ends a session early, but changes nothing else" {
         got == all(kvisl.sessions(ListSource.new(xs.clone()), gap, max))
     }
 }
+
+test "reorder puts late items back in their place" {
+    let xs = stamps([(1, 1), (5, 2), (3, 3), (5, 4), (12, 5), (9, 6), (30, 7)])
+    let got = all(kvisl.reorder(ListSource.new(move xs), 5, 100))
+    assert got == stamps([(1, 1), (3, 3), (5, 2), (5, 4), (9, 6), (12, 5), (30, 7)])
+    assert all(kvisl.reorder(ListSource.new(stamps([])), 5, 100)).is_empty()
+}
+
+test "an item that is too late still comes out" {
+    let xs = stamps([(10, 1), (20, 2), (3, 3), (21, 4)])
+    assert all(kvisl.reorder(ListSource.new(move xs), 5, 100)) == stamps([(10, 1), (3, 3), (20, 2), (21, 4)])
+}
+
+test "reorder asks for no more than it needs" {
+    let s = kvisl.reorder(ListSource.new(stamps([(1, 1), (6, 2), (7, 3), (8, 4)])), 5, 100)
+    // 6 shows that nothing before 1 is still to come.
+    assert s.next() == .Some(kvisl.Stamped { at: 1, value: 1 })
+    assert s.source.pulled == 2
+    // With room for two, the earliest comes out without waiting.
+    let full = kvisl.reorder(ListSource.new(stamps([(1, 1), (2, 2), (3, 3)])), 99, 2)
+    assert full.next() == .Some(kvisl.Stamped { at: 1, value: 1 })
+    assert full.source.pulled == 2
+}
+
+/// Sorted by time. Items with the same time keep their order.
+priv fn by_time(xs: [kvisl.Stamped<u64>]) -> Vec<kvisl.Stamped<u64>> {
+    let last: u64 = 0
+    for x in xs { if x.at > last { last = x.at } }
+    let out: Vec<kvisl.Stamped<u64>> = []
+    for at in 0..=last { for x in xs { if x.at == at { out.push(x) } } }
+    out
+}
+
+test "reorder sorts when nothing is later than the wait" {
+    verify.property(seed: 51, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let wait: u64 = 0
+        for i in 0..xs.len() { if now[i] - xs[i].at > wait { wait = now[i] - xs[i].at } }
+        all(kvisl.reorder(ListSource.new(xs.clone()), wait, 1000)) == by_time(xs)
+    }
+}
+
+test "reorder loses nothing, keeps its bound and leaves ordered input alone" {
+    verify.property(seed: 52, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let wait = t.pick(12)
+        let max = 1 + t.pick(5)
+        let s = kvisl.reorder(ListSource.new(xs.clone()), wait, max)
+        let got: Vec<kvisl.Stamped<u64>> = []
+        let bounded = true
+        while s.next() is .Some(x) {
+            got.push(x)
+            // What was pulled and has not come out, with the item that just did.
+            if s.source.pulled > xs.len() { continue }
+            if s.source.pulled - got.len() + 1 > max { bounded = false }
+        }
+        let ordered = by_time(xs)
+        bounded && s.next().is_none() && by_time(got) == by_time(xs) && got.len() == xs.len()
+            && all(kvisl.reorder(ListSource.new(ordered.clone()), wait, max)) == ordered
+    }
+}
+
+test "reorder equals the list version" {
+    verify.property(seed: 53, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let wait = t.pick(12)
+        let max = 1 + t.pick(5)
+        // Keeps what is held in order of arrival, and looks for the earliest each time.
+        let held: Vec<kvisl.Stamped<u64>> = []
+        let want: Vec<kvisl.Stamped<u64>> = []
+        for i in 0..=xs.len() {
+            if i < xs.len() { held.push(xs[i]) }
+            loop {
+                if held.is_empty() { break }
+                let first: u64 = 0
+                for k in 0..held.len() { if held[k].at < held[first].at { first = k } }
+                if i < xs.len() && held.len() < max && now[i] - held[first].at < wait { break }
+                want.push(held[first])
+                held = [held[k] for k in 0..held.len() if k != first]
+                continue()
+            }
+        }
+        all(kvisl.reorder(ListSource.new(xs.clone()), wait, max)) == want
+    }
+}
