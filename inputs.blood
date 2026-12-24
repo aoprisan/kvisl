@@ -1,5 +1,6 @@
-/// Sources made from several others: `merge`, `merge_all`, `zip`, `merge_by_time`. Each holds at
-/// most one item per input, and never asks an input again once it has ended.
+/// Sources made from several others: `merge`, `merge_all`, `zip`, `merge_by_time`,
+/// `with_latest`. Each holds a fixed number of items per input: `with_latest` two, the others at
+/// most one. None asks an input again once it has ended.
 namespace kvisl
 
 /// Two sources taken in turns. Built by `merge`.
@@ -144,5 +145,64 @@ impl<T: std.Storable, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<T>>> std.Iter
             },
         }
         if left_first { std.mem.take(mut m.left_head) } else { std.mem.take(mut m.right_head) }
+    }
+}
+
+/// One timed source looked up in another. Built by `with_latest`.
+pub struct WithLatestSource<U, A, B> {
+    priv left: A,
+    priv right: B,
+    priv left_clock: Watermark,
+    priv right_clock: Watermark,
+    priv left_done: bool,
+    priv right_done: bool,
+    /// The newest right item up to the time of the last left item.
+    priv latest: Option<Stamped<U>>,
+    /// The right item after that, and the time it counts as having.
+    priv ahead: Option<Stamped<U>>,
+    priv ahead_at: u64,
+}
+
+/// Each item of `left` with the newest item of `right` up to the same time. The second half is
+/// `.None` if `right` had nothing yet.
+///
+/// Order: that of `left`, with one output for each of its items. At equal times the right item
+/// counts as already there. Items of `right` may be used many times, and those that a newer one
+/// replaces before `left` gives an item are discarded.
+///
+/// It asks `left` first, then `right` until that gives a later item or ends. So it holds two
+/// right items, and waits for `right` before it answers. When `left` ends, it asks neither again.
+/// An item that goes back in time counts as having the latest time seen in its own input.
+pub fn with_latest<T: std.Storable, U: std.Storable + std.Clone, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<U>>>(move left: A, move right: B) -> WithLatestSource<U, A, B> {
+    WithLatestSource {
+        left: move left, right: move right,
+        left_clock: Watermark {}, right_clock: Watermark {},
+        left_done: false, right_done: false,
+        latest: .None, ahead: .None, ahead_at: 0,
+    }
+}
+
+impl<T: std.Storable, U: std.Storable + std.Clone, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<U>>> std.Iter<(Stamped<T>, Option<Stamped<U>>)> for WithLatestSource<U, A, B> {
+    fn next(mut s: Self) -> Option<(Stamped<T>, Option<Stamped<U>>)> {
+        if s.left_done { return .None }
+        let .Some(item) = move s.left.next() else {
+            s.left_done = true
+            return .None
+        }
+        let now = seen(mut s.left_clock, item.at)
+        loop {
+            if s.ahead.is_none() && !s.right_done {
+                s.ahead = s.right.next()
+                if s.ahead is .Some(r) { s.ahead_at = seen(mut s.right_clock, r.at) } else { s.right_done = true }
+            }
+            if s.ahead.is_none() || s.ahead_at > now { break }
+            s.latest = std.mem.take(mut s.ahead)
+            continue()
+        }
+        // Taken out and put back: the checker reads a clone made through `s` as a borrow of it.
+        let latest = std.mem.take(mut s.latest)
+        let out = latest.clone()
+        s.latest = move latest
+        .Some((move item, move out))
     }
 }

@@ -157,3 +157,69 @@ test "merge_all does not ask an input again once it has ended" {
         }
     }
 }
+
+test "with_latest looks up the newest item so far" {
+    let left = stamps([(5, 1), (10, 2), (11, 3), (30, 4)])
+    let right = stamps([(6, 60), (8, 80), (10, 100), (40, 400)])
+    let s = kvisl.with_latest(ListSource.new(move left), ListSource.new(move right))
+    assert s.next() == .Some((kvisl.Stamped { at: 5, value: 1 }, .None))
+    // Only one item was needed to see that the right side had nothing up to 5.
+    assert s.right.pulled == 1
+    let ten: Option<kvisl.Stamped<u64>> = .Some(kvisl.Stamped { at: 10, value: 100 })
+    assert s.next() == .Some((kvisl.Stamped { at: 10, value: 2 }, ten))
+    assert s.next() == .Some((kvisl.Stamped { at: 11, value: 3 }, ten))
+    assert s.next() == .Some((kvisl.Stamped { at: 30, value: 4 }, ten))
+    assert s.next().is_none()
+}
+
+test "with_latest goes on when the right input ends, and stops with the left" {
+    let left = stamps([(5, 1), (50, 2)])
+    let s = kvisl.with_latest(ListSource.new(move left), ListSource.new(stamps([(1, 10)])))
+    let one: Option<kvisl.Stamped<u64>> = .Some(kvisl.Stamped { at: 1, value: 10 })
+    assert s.next() == .Some((kvisl.Stamped { at: 5, value: 1 }, one))
+    assert s.next() == .Some((kvisl.Stamped { at: 50, value: 2 }, one))
+    assert s.next().is_none()
+
+    let none = kvisl.with_latest(ListSource.new(stamps([])), ListSource.new(stamps([(1, 10)])))
+    assert none.next().is_none()
+    assert none.right.pulled == 0
+}
+
+/// `Strict`, stamped with a time that goes up.
+priv struct StrictTimed { inner: Strict, at: u64 = 0 }
+
+impl std.Iter<kvisl.Stamped<u64>> for StrictTimed {
+    fn next(mut s: Self) -> Option<kvisl.Stamped<u64>> {
+        let .Some(value) = s.inner.next() else { return .None }
+        s.at += 1
+        .Some(kvisl.Stamped { at: s.at, value })
+    }
+}
+
+test "with_latest does not ask an input again once it has ended" {
+    for n in 0..4 {
+        for m in 0..4 {
+            let s = kvisl.with_latest(StrictTimed { inner: Strict { left: n } }, StrictTimed { inner: Strict { left: m } })
+            let got: u64 = 0
+            while s.next().is_some() { got += 1 }
+            assert got == n
+            assert s.next().is_none()
+        }
+    }
+}
+
+test "with_latest equals the list version, also when time goes back" {
+    verify.property(seed: 36, trials: 400) { mut t =>
+        let left = timed(mut t, true)
+        let right = timed(mut t, true)
+        let left_at = effective(left)
+        let right_at = effective(right)
+        let want: Vec<(kvisl.Stamped<u64>, Option<kvisl.Stamped<u64>>)> = []
+        for i in 0..left.len() {
+            let latest: Option<kvisl.Stamped<u64>> = .None
+            for j in 0..right.len() { if right_at[j] <= left_at[i] { latest = .Some(right[j]) } }
+            want.push((left[i], latest))
+        }
+        all(kvisl.with_latest(ListSource.new(left.clone()), ListSource.new(right.clone()))) == want
+    }
+}
