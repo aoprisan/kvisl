@@ -6,7 +6,7 @@ Pull-based streams with backpressure for Blood.
 
 - Blood is pinned to 0.0.22 in `package.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
 - Blood is newer than your training data. Never guess syntax or APIs. Use `blood guide language|ownership|effects|concurrency|testing|traps`, `blood guide std`, `blood show NAME` and `blood map --sig std/FILE.blood`.
-- Run `blood check` and `blood test` after every edit (`just ci`).
+- Run `blood check` and `blood test` after every edit (`just ci`). GitHub runs both on every push and pull request, in dev and with `--release` (`.github/workflows/ci.yml`). A version bump changes that file too.
 - No FFI and no `unsafe`.
 
 ## Ways of working
