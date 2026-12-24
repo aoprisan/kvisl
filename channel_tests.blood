@@ -372,3 +372,12 @@ test "quiet_by over a channel" {
         std.sync.Channel.release(move a)
     }
 }
+
+test "resample over a channel, with an operator after it" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.skip(kvisl.resample(kvisl.from_channel(a), 10), 1)
+        assert all(move source) == stamps([(20, 5), (30, 5), (40, 5), (50, 6)])
+        std.sync.Channel.release(move a)
+    }
+}

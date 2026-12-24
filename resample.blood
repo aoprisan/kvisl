@@ -1,0 +1,110 @@
+/// Values at even times: `resample` and `resample_live`.
+///
+/// One item can release many values, so these are only sources, as `flatten` is. They are made
+/// one at a time, when asked for. See docs/adr/0022-resample-and-discard.md.
+namespace kvisl
+
+/// What both sources hold.
+priv struct Grid<T> {
+    every: u64,
+    clock: Watermark = Watermark {},
+    now: u64 = 0,
+    /// The number of the next grid time.
+    next: u64 = 0,
+    /// The newest value for the grid times before `now`.
+    value: Option<T> = .None,
+    /// The value that came at `now`, until those grid times have come out.
+    coming: Option<T> = .None,
+    done: bool = false,
+}
+
+/// Only called when `grid_next` has nothing more to give.
+priv fn grid_put<T: std.Storable>(mut g: Grid<T>, move item: Stamped<T>) {
+    g.now = seen(mut g.clock, item.at)
+    if g.value.is_none() {
+        // The grid starts at the first time that is not before the first item.
+        g.next = g.now / g.every
+        if g.now % g.every > 0 { g.next += 1 }
+        g.value = .Some(move item.value)
+    } else {
+        g.coming = .Some(move item.value)
+    }
+}
+
+priv fn grid_next<T: std.Storable + std.Clone>(mut g: Grid<T>) -> Option<Stamped<T>> {
+    if g.value.is_none() { return .None }
+    let at = g.next * g.every
+    // An item at the grid time itself still counts, so wait until time has passed it.
+    if at < g.now || (g.done && at == g.now && g.coming.is_none()) {
+        g.next += 1
+        // Taken out and put back because of compiler finding 3 in CLAUDE.md.
+        let value = std.mem.take(mut g.value)
+        let out = value.clone()
+        g.value = move value
+        let .Some(v) = move out else { return .None }
+        return .Some(Stamped { at, value: move v })
+    }
+    if g.coming.is_some() { g.value = std.mem.take(mut g.coming) }
+    .None
+}
+
+/// Gives values at even times. Built by `resample`.
+pub struct ResampleSource<T, I> {
+    priv source: I,
+    priv grid: Grid<T>,
+}
+
+/// The value of `source` at each multiple of `every`: that of the newest item up to and including
+/// that time, stamped with the grid time. It starts at the first item and stops at the last.
+///
+/// If nothing came since the last grid time, the value is repeated, however old it is. So a sensor
+/// that has stopped looks steady here until its next item: use `quiet` to find that out. If
+/// several items came, only the newest counts and the others are discarded.
+///
+/// It holds at most two values. After a long pause, the many values in between are made one at a
+/// time, when they are asked for.
+pub fn resample<T: std.Storable + std.Clone, I: std.Iter<Stamped<T>>>(move source: I, every: u64) -> ResampleSource<T, I> requires every > 0 {
+    ResampleSource { source: move source, grid: Grid { every } }
+}
+
+impl<T: std.Storable + std.Clone, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ResampleSource<T, I> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        loop {
+            if move grid_next(mut s.grid) is .Some(out) { return .Some(move out) }
+            if s.grid.done { return grid_next(mut s.grid) }
+            if move s.source.next() is .Some(item) { grid_put(mut s.grid, move item) } else { s.grid.done = true }
+            continue()
+        }
+    }
+}
+
+/// `resample` over a live source. Built by `resample_live`.
+pub struct ResampleLiveSource<T, I> {
+    priv source: I,
+    priv grid: Grid<T>,
+}
+
+/// `resample`, for a live source: the value of a grid time comes out as soon as that time is
+/// known to have passed. While the source is quiet, the last value goes on being repeated. It
+/// stops at the last time it was told, which may be after the last item.
+pub fn resample_live<T: std.Storable + std.Clone, I: std.Iter<Live<T>>>(move source: I, every: u64) -> ResampleLiveSource<T, I> requires every > 0 {
+    ResampleLiveSource { source: move source, grid: Grid { every } }
+}
+
+impl<T: std.Storable + std.Clone, I: std.Iter<Live<T>>> std.Iter<Stamped<T>> for ResampleLiveSource<T, I> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        loop {
+            if move grid_next(mut s.grid) is .Some(out) { return .Some(move out) }
+            if s.grid.done { return grid_next(mut s.grid) }
+            if move s.source.next() is .Some(live) {
+                match move live {
+                    .Item { item } => { grid_put(mut s.grid, move item) }
+                    .Now { at } => { s.grid.now = seen(mut s.grid.clock, at) }
+                }
+            } else {
+                s.grid.done = true
+            }
+            continue()
+        }
+    }
+}

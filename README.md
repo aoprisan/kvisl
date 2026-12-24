@@ -34,10 +34,10 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Kind | Operators |
 |---|---|
 | Items | `dedup`, `distinct`, `scan`, `filter`, `take`, `take_while`, `skip`, `skip_while`, `until_error`, `pairwise`, `window`, `batch`, `flatten` |
-| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `changes_by`, `quiet`, `quiet_by`, over `Stamped<T>` |
+| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest` |
-| Live | `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `quiet_live`, `quiet_by_live` |
-| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_each`, `send_by` |
+| Live | `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
+| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_each`, `send_by` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `distinct`, `filter`, `skip`, `skip_while`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
@@ -48,6 +48,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - `hopping_fold` gives overlapping windows, such as the average of the last 5 minutes, once a minute.
 - `quiet` reports the times when nothing came, and discards the items. `quiet_live` reports a silence while it still lasts, such as a sensor that has stopped.
 - For a stream that mixes sensors, `changes_by` keeps a reading only if its value differs from the last one of the same sensor, and `quiet_by` finds the sensors that have stopped while others go on. Both watch at most `max_keys` keys. If `quiet_by` had to forget one, `forgotten` says so.
+- `resample` gives the newest value at even times, such as every minute, and repeats it if nothing came. A sensor that has stopped looks steady there: use `quiet` to find it.
 - `tumbling` splits at fixed times. `sessions` splits where nothing happened for a while.
 - `reorder(source, wait, max)` puts late items back in time order. Use it before `tumbling` or `merge_by_time` if items can arrive late.
 - Time operators never read a clock. They answer when the next item, or the end, shows that time has passed. For a channel that may go quiet, start with `from_channel_live` and a `_live` operator:
@@ -59,6 +60,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
   `clock` is a struct of yours that implements `kvisl.Clock`. Outside a pipeline, call `advance(now)` on the plain operator.
 - To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
+- `send_or_discard` never waits for the consumer. If the channel is full it discards the item and counts it. Use it for a sensor that cannot be held back.
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
 - `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
 - To merge several channels, start with `MergeAllByTimeSource.new()` or `MergeAllSource.new()` and `add` each `from_channel(ch)`. The list forms take only sources that borrow nothing.

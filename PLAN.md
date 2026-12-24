@@ -29,5 +29,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 23. **Windows by key.** Done. `tumbling_fold_by` and its live form fold each key of a window on its own, up to a bound. `distinct` drops repeats among the last items kept. Checked with property tests against list versions, and over channels.
 24. **Rolling windows and silence.** Done. `hopping_fold` folds overlapping windows, and `quiet` reports when nothing came. Both have a live form. Checked with property tests against list versions, and over channels.
 25. **Changes and silence by key.** Done. `changes_by` drops readings that did not change, and `quiet_by` finds the keys that have stopped. Checked with property tests against list versions, and over channels.
+26. **Even times, and a producer that cannot wait.** Done. `resample` gives values on a time grid, with a live form. `send_or_discard` never waits and counts what it discards. Checked with property tests against list versions, and with threads.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.

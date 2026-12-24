@@ -55,6 +55,47 @@ pub fn send_all<T: std.Storable + std.Portable, I: std.Iter<T>>(mut source: I, m
     .All { count }
 }
 
+/// How `send_or_discard` ended.
+@derive(Eq, Show)
+pub struct SentSome<T> {
+    /// How many items the channel took.
+    pub count: u64,
+    /// How many items were discarded because the channel was full.
+    pub discarded: u64,
+    /// `.None` if the source ended. Otherwise the consumer closed the channel, and this item had
+    /// been pulled from the source but not sent. Nothing after it was pulled.
+    pub unsent: Option<T>,
+}
+
+/// Pulls `source` and sends each item, but never waits for the consumer: if the channel is full,
+/// the item is discarded and counted. Use it for a source that cannot be held back, such as a
+/// sensor. Where the producer can wait, use `send_all`, which loses nothing.
+///
+/// The items that arrive are in order. The consumer first gets what was already in the channel, so
+/// under load it sees old items and misses new ones: keep the bound small if it needs recent ones.
+/// The source sets the pace. One that never waits itself, such as a list, runs ahead and most of
+/// it is discarded.
+///
+/// Like `send_all`, it stops when the consumer closes the channel, and releases `sink` when it
+/// returns.
+pub fn send_or_discard<T: std.Storable + std.Portable, I: std.Iter<T>>(mut source: I, move sink: std.sync.Sink<T>) -> SentSome<T> {
+    let count: u64 = 0
+    let discarded: u64 = 0
+    let unsent: Option<T> = .None
+    while move source.next() is .Some(item) {
+        match move sink.try_send(move item) {
+            .Ok(_) => { count += 1 }
+            .Err(.Full { item: _ }) => { discarded += 1 }
+            .Err(.Closed { item }) => {
+                unsent = .Some(move item)
+                break
+            }
+        }
+    }
+    std.sync.Sink.release(move sink)
+    SentSome { count, discarded, unsent: move unsent }
+}
+
 /// How `send_each` or `send_by` ended.
 @derive(Eq, Show)
 pub struct SentEach<T> {
