@@ -71,6 +71,28 @@ pub fn averages(n: u64) -> u64 {
     acc
 }
 
+struct Average { sum: u64 = 0, count: u64 = 0 }
+
+impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Average {
+    fn add(mut f: Self, move r: kvisl.Stamped<u64>) {
+        f.sum += r.value
+        f.count += 1
+    }
+    fn finish(mut f: Self) -> u64 {
+        let average = f.sum / f.count
+        f.sum = 0
+        f.count = 0
+        average
+    }
+}
+
+pub fn averages_folded(n: u64) -> u64 {
+    let windows = kvisl.tumbling_fold(kvisl.dedup(Ticks { source: Twice { end: n } }), 60, Average {})
+    let acc: u64 = 0
+    while windows.next() is .Some(w) { acc += w.value }
+    acc
+}
+
 /// Folds each window as it goes, as anyone would by hand. It never stores the items.
 pub fn averages_by_hand(n: u64) -> u64 {
     let source = Ticks { source: Twice { end: n } }
@@ -113,6 +135,12 @@ pub fn bench_averages(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
+pub fn bench_averages_folded(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() { acc = acc.wrapping_add(averages_folded(ITEMS.black_box())) }
+    acc
+}
+
 pub fn bench_averages_by_hand(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0
     while b.step() { acc = acc.wrapping_add(averages_by_hand(ITEMS.black_box())) }
@@ -123,5 +151,6 @@ test "each pipeline gives what its hand-written loop gives" {
     for n in [0u64, 1, 2, 15, 16, 17, 119, 120, 121, 5000] {
         assert chain(n) == chain_by_hand(n)
         assert averages(n) == averages_by_hand(n)
+        assert averages_folded(n) == averages_by_hand(n)
     }
 }

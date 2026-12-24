@@ -17,15 +17,15 @@ A sensor sends a reading every second, often twice. Drop the repeats, average ea
 
 ```blood
 fn alarms<I: std.Iter<kvisl.Stamped<u64>>>(move readings: I, limit: u64) -> Vec<bool> {
-    let minutes = kvisl.tumbling(kvisl.dedup(move readings), MINUTE, 1000)
-    let changes = kvisl.dedup(kvisl.scan(kvisl.scan(move minutes, Average {}), Alarm { limit }))
+    let minutes = kvisl.tumbling_fold(kvisl.dedup(move readings), MINUTE, Average {})
+    let changes = kvisl.dedup(kvisl.scan(move minutes, Alarm { limit }))
     let out: Vec<bool> = []
     while changes.next() is .Some(on) { out.push(on) }
     out
 }
 ```
 
-`Average` and `Alarm` are small structs that implement `kvisl.Step`. The whole program is in `sensor_tests.blood`, which runs with the tests.
+`Average` and `Alarm` are small structs that implement `kvisl.Fold` and `kvisl.Step`. The whole program is in `sensor_tests.blood`, which runs with the tests.
 
 ## How it works
 
@@ -34,11 +34,11 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Kind | Operators |
 |---|---|
 | Items | `dedup`, `scan`, `take`, `skip`, `pairwise`, `window`, `batch` |
-| Time | `throttle`, `debounce`, `sample`, `tumbling`, over `Stamped<T>` |
+| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, over `Stamped<T>` |
 | Two inputs | `merge`, `zip`, `merge_by_time` |
 | Threads | `channel`, `from_channel`, `send_all` |
 
-- Every buffer has a bound that you choose. `tumbling` gives a window that is too big in parts, marked `more`.
+- Every buffer has a bound that you choose. `tumbling` gives a window that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `skip`, `throttle`, `debounce` and `sample` discard items, and say so in their docs.
 - Time operators never read a clock. They answer when the next item, or the end, shows that time has passed.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
@@ -51,9 +51,10 @@ The same operators also exist as plain values (`kvisl.Dedup.new()`, then `offer`
 
 | Pipeline | kvisl | By hand |
 |---|---|---|
-| dedup, scan, take, batch | 63 to 108 µs | 59 to 86 µs |
-| dedup, one-minute average | 60 to 95 µs | 33 to 43 µs |
+| dedup, scan, take, batch | 78 to 79 µs | 51 to 53 µs |
+| dedup, average with `tumbling_fold` | 43 to 65 µs | 39 to 45 µs |
+| dedup, average with `tumbling` | 58 to 59 µs | 39 to 45 µs |
 
-The average costs about twice as much because `tumbling` stores each window's items, while the loop keeps only a sum. The machine was noisy, so measure on your own.
+`tumbling` costs more because it stores each window's items. The machine was noisy, so measure on your own.
 
 The reasons behind the design are in `docs/adr`. See `PLAN.md` for what is done and what comes next.
