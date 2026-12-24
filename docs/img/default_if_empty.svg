@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 166" width="680" height="166" role="img"><title>default_if_empty(source, 7). source: nothing; out: 7</title><style>
+.bg{fill:#ffffff;stroke:#d0d7de}.line{stroke:#57606a;stroke-width:1.5}.guide{stroke:#d0d7de;stroke-dasharray:3 4}
+.box{fill:#f6f8fa;stroke:#8c959f}.text{fill:#1f2328}.dim{fill:#57606a}.group{fill:#ddf4ff;stroke:#0969da}.grouptext{fill:#0a3069}
+text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){.bg{fill:#0d1117;stroke:#30363d}.line{stroke:#9198a1}.guide{stroke:#3d444d}
+.box{fill:#151b23;stroke:#656c76}.text{fill:#f0f6fc}.dim{fill:#9198a1}.group{fill:#0c2d6b;stroke:#4493f8}.grouptext{fill:#cae8ff}}
+</style><rect class="bg" x=".5" y=".5" width="679" height="165" rx="8"/><line class="guide" x1="626.0" y1="32" x2="626.0" y2="128"/><text class="dim" x="14" y="36.5" font-size="13">source</text><line class="line" x1="92" y1="32" x2="656" y2="32"/><line class="line" x1="626.0" y1="22" x2="626.0" y2="42"/><rect class="box" x="92" y="64" width="564" height="30" rx="6"/><text class="text" x="374.0" y="83.5" font-size="13" text-anchor="middle">default_if_empty(source, 7)</text><text class="dim" x="14" y="132.5" font-size="13">out</text><line class="line" x1="92" y1="128" x2="656" y2="128"/><line class="line" x1="626.0" y1="118" x2="626.0" y2="138"/><rect x="613.0" y="115" width="26.0" height="26" rx="13" fill="#a16207"/><text x="626.0" y="132.5" font-size="13" text-anchor="middle" font-weight="600" fill='#fff'>7</text></svg>
