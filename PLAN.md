@@ -1,0 +1,15 @@
+# Plan
+
+Done in the seed: `Batch` with `offer`/`finish`, and `batches` over any `std.Iter`, with 2 tests.
+
+Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, which waits for review.
+
+1. **Settle composition.** The main open question. Prototype two or three ways to chain operators without stored closures (inline `offer` calls, one fused function per common chain, compile-time generation through `std.meta`). Compare them on the same four-step pipeline and write an ADR. Do not add more operators before this.
+2. **Pure operators.** `dedup`, `scan`, `take`, `skip`, `pairwise`, `window` (sliding). Check each against a simple list version with a property test.
+3. **Time.** `Stamped<T> { at, value }`, then `throttle`, `debounce`, `sample`, and tumbling windows. Define what happens when time goes backwards.
+4. **Several inputs.** `merge`, `zip`, `merge_by_time`. Give ordering rules and tests for an input that ends early.
+5. **Edges.** Channel source and sink, with cancellation. Prove with a test that a slow consumer stops the producer within the bound.
+6. **Model.** A `verify` model of producer, bounded channel and consumer: nothing lost, nothing duplicated, no deadlock when either side stops first.
+7. **Release.** README with a sensor pipeline example (dedup, one-minute average, alarm), benchmarks against a hand-written loop, tag `v0.1.0`.
+
+Out of scope: Rx compatibility, subjects, schedulers, distributed streams.

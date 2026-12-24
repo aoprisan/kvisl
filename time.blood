@@ -1,0 +1,227 @@
+/// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `Tumbling`.
+///
+/// None of them reads a clock. Time moves only when an item arrives, so an operator that is
+/// waiting for time to pass answers when the next item shows that it has, or at `finish`.
+///
+/// When time goes backwards, an operator treats the late item as if it came at the latest time
+/// seen so far. The item keeps its own `at`, and is never discarded for being late. See
+/// docs/adr/0002-time.md.
+namespace kvisl
+
+/// An item and when it happened. The unit is the caller's, as long as every length given to an
+/// operator uses the same one.
+@derive(Copy, Eq, Show)
+pub struct Stamped<T> {
+    pub at: u64,
+    pub value: T,
+}
+
+/// The latest time seen, which never goes back.
+priv struct Watermark {
+    high: u64 = 0,
+}
+
+priv fn Watermark.advance(mut w: Watermark, at: u64) -> u64 {
+    if at > w.high { w.high = at }
+    w.high
+}
+
+/// Keeps an item, then discards everything until `every` has passed since the one it kept.
+pub struct Throttle {
+    priv every: u64,
+    priv clock: Watermark,
+    priv kept: Option<u64>,
+}
+
+pub fn Throttle.new(every: u64) -> Throttle requires every > 0 { Throttle { every, clock: Watermark {}, kept: .None } }
+
+pub fn Throttle.offer<T: std.Storable>(mut t: Throttle, move item: Stamped<T>) -> Option<Stamped<T>> {
+    let now = t.clock.advance(item.at)
+    if t.kept is .Some(kept) { if now - kept < t.every { return .None } }
+    t.kept = .Some(now)
+    .Some(move item)
+}
+
+/// Always `.None`: `Throttle` holds nothing back.
+pub fn Throttle.finish<T: std.Storable>(mut _t: Throttle) -> Option<Stamped<T>> { .None }
+
+/// `Throttle` over a source. Built by `throttle`.
+pub struct ThrottleSource<T, I> {
+    priv op: Throttle,
+    priv source: I,
+}
+
+/// `source` thinned to at most one item per `every`. The first item of each burst is kept and the
+/// others are discarded.
+pub fn throttle<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, every: u64) -> ThrottleSource<T, I> requires every > 0 {
+    ThrottleSource { op: Throttle.new(every), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ThrottleSource<T, I> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        .None
+    }
+}
+
+/// Holds the latest item and gives it once `quiet` has passed with nothing after it. An item
+/// followed too soon by another is discarded.
+pub struct Debounce<T> {
+    priv quiet: u64,
+    priv clock: Watermark,
+    priv since: u64,
+    priv held: Option<Stamped<T>>,
+}
+
+pub fn Debounce.new<T>(quiet: u64) -> Debounce<T> requires quiet > 0 {
+    Debounce { quiet, clock: Watermark {}, since: 0, held: .None }
+}
+
+/// Gives the item held before this one, if `quiet` passed between them.
+pub fn Debounce.offer<T: std.Storable>(mut d: Debounce<T>, move item: Stamped<T>) -> Option<Stamped<T>> {
+    let now = d.clock.advance(item.at)
+    let settled = now - d.since >= d.quiet
+    d.since = now
+    let before = std.mem.replace(mut d.held, .Some(move item))
+    if settled { move before } else { .None }
+}
+
+/// The last item: the end of the input counts as quiet.
+pub fn Debounce.finish<T: std.Storable>(mut d: Debounce<T>) -> Option<Stamped<T>> { std.mem.take(mut d.held) }
+
+/// `Debounce` over a source. Built by `debounce`.
+pub struct DebounceSource<T, I> {
+    priv op: Debounce<T>,
+    priv source: I,
+}
+
+/// The items of `source` that no other item followed within `quiet`. The others are discarded.
+/// An item comes out only when a later one, or the end, shows that the quiet has passed.
+pub fn debounce<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, quiet: u64) -> DebounceSource<T, I> requires quiet > 0 {
+    DebounceSource { op: Debounce.new(quiet), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for DebounceSource<T, I> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish()
+    }
+}
+
+/// Keeps the last item of each period of length `every` and discards the others. Period `k`
+/// covers `k * every` up to, but not including, `(k + 1) * every`.
+pub struct Sample<T> {
+    priv every: u64,
+    priv clock: Watermark,
+    priv period: u64,
+    priv held: Option<Stamped<T>>,
+}
+
+pub fn Sample.new<T>(every: u64) -> Sample<T> requires every > 0 {
+    Sample { every, clock: Watermark {}, period: 0, held: .None }
+}
+
+/// Gives the last item of an earlier period, if this item is the first of a later one.
+pub fn Sample.offer<T: std.Storable>(mut s: Sample<T>, move item: Stamped<T>) -> Option<Stamped<T>> {
+    let period = s.clock.advance(item.at) / s.every
+    let moved = period != s.period
+    s.period = period
+    let before = std.mem.replace(mut s.held, .Some(move item))
+    if moved { move before } else { .None }
+}
+
+/// The last item of the last period.
+pub fn Sample.finish<T: std.Storable>(mut s: Sample<T>) -> Option<Stamped<T>> { std.mem.take(mut s.held) }
+
+/// `Sample` over a source. Built by `sample`.
+pub struct SampleSource<T, I> {
+    priv op: Sample<T>,
+    priv source: I,
+}
+
+/// The last item of each period of length `every`; the others are discarded. A period with no
+/// items gives nothing: the previous value is not repeated.
+pub fn sample<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, every: u64) -> SampleSource<T, I> requires every > 0 {
+    SampleSource { op: Sample.new(every), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for SampleSource<T, I> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish()
+    }
+}
+
+/// The items of one tumbling window, or a part of them if the window held more than the bound.
+@derive(Eq, Show)
+pub struct Tumbled<T> {
+    /// Where the window starts: a multiple of its width.
+    pub start: u64,
+    /// The items in order of arrival. Never empty.
+    pub items: Vec<Stamped<T>>,
+    /// Whether another part of this same window follows.
+    pub more: bool,
+}
+
+/// Groups items into windows of length `width`, side by side. Window `k` covers `k * width` up
+/// to, but not including, `(k + 1) * width`. At most `max` items are held: a window with more
+/// comes out in parts, and nothing is discarded.
+pub struct Tumbling<T> {
+    priv width: u64,
+    priv max: u64,
+    priv clock: Watermark,
+    priv window: u64,
+    priv held: Vec<Stamped<T>>,
+}
+
+pub fn Tumbling.new<T>(width: u64, max: u64) -> Tumbling<T> requires width > 0 && max > 0 {
+    Tumbling { width, max, clock: Watermark {}, window: 0, held: [] }
+}
+
+/// Gives what was held if this item starts a later window, or does not fit in the bound.
+pub fn Tumbling.offer<T: std.Storable>(mut t: Tumbling<T>, move item: Stamped<T>) -> Option<Tumbled<T>> {
+    let window = t.clock.advance(item.at) / t.width
+    let same = window == t.window
+    let start = t.window * t.width
+    t.window = window
+    if t.held.is_empty() || (same && t.held.len() < t.max) {
+        t.held.push(move item)
+        return .None
+    }
+    let items = std.mem.take(mut t.held)
+    t.held.push(move item)
+    .Some(Tumbled { start, items: move items, more: same })
+}
+
+/// The last window, even though its time may not be over.
+pub fn Tumbling.finish<T: std.Storable>(mut t: Tumbling<T>) -> Option<Tumbled<T>> {
+    if t.held.is_empty() { return .None }
+    .Some(Tumbled { start: t.window * t.width, items: std.mem.take(mut t.held), more: false })
+}
+
+/// `Tumbling` over a source. Built by `tumbling`.
+pub struct TumblingSource<T, I> {
+    priv op: Tumbling<T>,
+    priv source: I,
+}
+
+/// The items of `source` in windows of length `width`, holding at most `max` items at once. A
+/// window with no items gives nothing.
+pub fn tumbling<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, width: u64, max: u64) -> TumblingSource<T, I> requires width > 0 && max > 0 {
+    TumblingSource { op: Tumbling.new(width, max), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Tumbled<T>> for TumblingSource<T, I> {
+    fn next(mut s: Self) -> Option<Tumbled<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish()
+    }
+}

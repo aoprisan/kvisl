@@ -1,0 +1,170 @@
+/// A model of `send_all`, a bounded channel and a consumer that may stop at any time. Every
+/// interleaving is explored for small bounds.
+///
+/// It proves that nothing is lost or duplicated, that the bound holds, and that nobody waits
+/// forever, also when either side stops first. It assumes that one channel operation is one
+/// step: it checks how kvisl uses the channel, not how `std.sync` builds it.
+namespace kvisl.tests
+
+/// A mistake planted in the model, to show that the checks can see it.
+@derive(Copy)
+priv enum Bug { None, ConsumerLeavesOpen, ProducerLeavesOpen, DropsUnsent, IgnoresBound }
+
+@derive(Copy)
+priv struct Edge { bound: u64, items: u64, bug: Bug }
+
+@derive(Copy, Eq, std.Hash)
+priv enum Producer { Pulling, Holding, Stopped, Done }
+
+@derive(Copy, Eq, std.Hash)
+priv enum Consumer { Reading, Done }
+
+/// Items are numbered from 0 as they are pulled.
+@derive(Eq, std.Hash)
+priv struct EdgeState {
+    /// Reads to the end and never stops first. Without this case, a consumer that could always
+    /// leave would hide one that waits forever.
+    patient: bool,
+    pulled: u64 = 0,
+    /// The item in hand, or the `unsent` one after `Stopped`.
+    hand: Option<u64> = .None,
+    queue: Vec<u64> = [],
+    got: Vec<u64> = [],
+    closed: bool = false,
+    producer: Producer = .Pulling,
+    consumer: Consumer = .Reading,
+}
+
+@derive(Copy, Eq, std.Hash)
+priv enum EdgeAct {
+    /// The source gives an item.
+    Pull,
+    /// The source ends, which it may do at any time. The last sink closes the channel.
+    SourceEnds,
+    /// `send` finds room.
+    Send,
+    /// `send` finds the channel closed.
+    SendFails,
+    /// `recv` finds an item.
+    Recv,
+    /// `recv` finds the channel closed and empty.
+    RecvEnds,
+    /// The consumer closes the channel and goes on to read what is left.
+    Close,
+    /// The consumer closes the channel and leaves.
+    Leave,
+    /// Both sides are done.
+    Idle,
+}
+
+priv fn edge_step(m: Edge, s: EdgeState, a: EdgeAct) -> Option<EdgeState> {
+    let n = s.clone()
+    match a {
+        .Pull => {
+            if !(s.producer is .Pulling) || s.pulled == m.items { return .None }
+            n.hand = .Some(s.pulled)
+            n.pulled += 1
+            n.producer = .Holding
+        }
+        .SourceEnds => {
+            if !(s.producer is .Pulling) { return .None }
+            n.producer = .Done
+            if !(m.bug is .ProducerLeavesOpen) { n.closed = true }
+        }
+        .Send => {
+            let room = s.queue.len() < m.bound || m.bug is .IgnoresBound
+            if !(s.producer is .Holding) || s.closed || !room { return .None }
+            let .Some(item) = s.hand else { return .None }
+            n.queue.push(item)
+            n.hand = .None
+            n.producer = .Pulling
+        }
+        .SendFails => {
+            if !(s.producer is .Holding) || !s.closed { return .None }
+            n.producer = .Stopped
+            if m.bug is .DropsUnsent { n.hand = .None }
+        }
+        .Recv => {
+            if !(s.consumer is .Reading) || s.queue.is_empty() { return .None }
+            n.got.push(s.queue[0])
+            n.queue = s.queue.slice(1, s.queue.len())
+        }
+        .RecvEnds => {
+            if !(s.consumer is .Reading) || !s.closed || !s.queue.is_empty() { return .None }
+            n.consumer = .Done
+        }
+        .Close => {
+            if !(s.consumer is .Reading) || s.patient || s.closed { return .None }
+            n.closed = true
+        }
+        .Leave => {
+            if !(s.consumer is .Reading) || s.patient { return .None }
+            n.consumer = .Done
+            if !(m.bug is .ConsumerLeavesOpen) { n.closed = true }
+        }
+        .Idle => {
+            if !(s.producer is .Done | .Stopped) || !(s.consumer is .Done) { return .None }
+        }
+    }
+    .Some(move n)
+}
+
+impl verify.Model<EdgeState, EdgeAct> for Edge {
+    fn init(_m: Self, mut out: Vec<EdgeState>) {
+        out.push(EdgeState { patient: true })
+        out.push(EdgeState { patient: false })
+    }
+
+    fn actions(m: Self, s: EdgeState, mut out: Vec<EdgeAct>) {
+        let every: Vec<EdgeAct> = [.Pull, .SourceEnds, .Send, .SendFails, .Recv, .RecvEnds, .Close, .Leave, .Idle]
+        for a in every { if edge_step(m, s, a).is_some() { out.push(a) } }
+    }
+
+    fn step(m: Self, s: EdgeState, a: EdgeAct) -> Option<EdgeState> { edge_step(m, s, a) }
+
+    fn check(m: Self, s: EdgeState, mut broken: Vec<verify.FailureId>) {
+        if s.queue.len() > m.bound { broken.push(verify.FailureId.invariant("bound", .Custom("over the bound"))) }
+        // Read, then queued, then in hand: together exactly the items pulled, in order.
+        let seen = s.got.clone()
+        for x in s.queue { seen.push(x) }
+        if s.hand is .Some(x) { seen.push(x) }
+        let whole = seen.len() == s.pulled
+        for i in 0..seen.len() { if seen[i] != i { whole = false } }
+        if !whole { broken.push(verify.FailureId.invariant("items", .Custom("lost, duplicated or out of order"))) }
+    }
+}
+
+impl verify.Named<EdgeAct> for Edge {
+    fn action_name(_m: Self, a: EdgeAct) -> str {
+        match a {
+            .Pull => "pull",
+            .SourceEnds => "source ends",
+            .Send => "send",
+            .SendFails => "send fails",
+            .Recv => "recv",
+            .RecvEnds => "recv ends",
+            .Close => "close",
+            .Leave => "leave",
+            .Idle => "idle",
+        }
+    }
+}
+
+priv fn edge_proof(bound: u64, bug: Bug) -> verify.Proof<EdgeAct> {
+    verify.spec<Edge, EdgeState, EdgeAct>(Edge { bound, items: 6, bug }).try_explore(.{ name: "edge", max_states: .Some(200_000), deadlock: true }).verdict
+}
+
+test "the edge loses nothing, duplicates nothing and never deadlocks" {
+    for bound in 1..=3 { edge_proof(bound, .None).assert_proved() }
+}
+
+test "the model catches a side that leaves without closing" {
+    // With no one to close the channel, the other side waits forever.
+    verify.breaks("consumer leaves open", edge_proof(2, .ConsumerLeavesOpen), kind: .Some(.Deadlock)).assert_caught()
+    verify.breaks("producer leaves open", edge_proof(2, .ProducerLeavesOpen), kind: .Some(.Deadlock)).assert_caught()
+}
+
+test "the model catches a lost item and a bound that is ignored" {
+    verify.breaks("drops unsent", edge_proof(2, .DropsUnsent), op: .Some("items")).assert_caught()
+    verify.breaks("ignores bound", edge_proof(2, .IgnoresBound), op: .Some("bound")).assert_caught()
+}

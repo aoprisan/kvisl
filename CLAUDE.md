@@ -1,0 +1,50 @@
+# kvisl
+
+Pull-based streams with backpressure for Blood.
+
+## Toolchain
+
+- Blood is pinned to 0.0.22 in `package.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
+- Blood is newer than your training data. Never guess syntax or APIs. Use `blood guide language|ownership|effects|concurrency|testing|traps`, `blood guide std`, `blood show NAME` and `blood map --sig std/FILE.blood`.
+- Run `blood check` and `blood test` after every edit (`just ci`).
+- No FFI and no `unsafe`.
+
+## Ways of working
+
+- One milestone from `PLAN.md` at a time. Show the public API first, then implement, then stop for review.
+- Tests come with the code: known cases, a property over random input, and a `verify` model where the plan asks for one.
+- Record each design decision in `docs/adr/NNNN-title.md`, one page at most.
+- When the compiler refuses something the design needs, reduce it to a few lines and note it under "Compiler findings" below. Do not work around it silently.
+- Commit messages say what changed and why. Never claim a test ran if it did not.
+
+## What this is
+
+Stream operators where the consumer asks for the next item. This is not Rx: there are no subscriptions, no hot observables and no stored callbacks.
+
+## Design rules
+
+- Pull only. Any buffer has a bound that the caller chose.
+- A source is a `std.Iter<T>`. An operator is a struct with `offer(item)` and `finish()`, plus a source that wraps another (`dedup(source)`), which is how operators chain. See `docs/adr/0001-composition.md`.
+- Where an operator needs a function, it takes a struct that implements `Step`, never a stored closure.
+- Operators are pure. They never read a clock: time-based ones take the time with each item, so tests need no sleeping.
+- Threads meet streams only at the edges, through a bounded `std.sync.Channel`.
+- Errors are values in the stream or a `fails` row on the edge. Never drop an item silently: if an operator can discard, its name and docs say so.
+- State the ordering guarantee of every operator that has more than one input.
+
+## Compiler findings (0.0.22)
+
+Retry these on every toolchain bump.
+
+1. Closures cannot be stored in a struct, so a lazy `map(f)` value is impossible. A field of type `fn(u64) -> u64` checks, but `(m.f)(x)` is `not_built_yet: construct: malformed`. `Step` is the answer to both.
+2. A shared `trait Stage<A, B>` with `fn offer(mut s: Self, move item: A) -> Option<B> from {}` checks, and so does an impl for concrete types. A generic `impl<T: std.Storable>` that keeps or returns `item` is refused with `view_escapes`. Bounding the trait's own `A: std.Storable` gives `unsupported construct: generic_trait`, and a trait method with its own type parameter is `not_built_yet: trait_call`. Spelling the parameter `mut item: Option<A>` gets past the checker, but we do not rely on that.
+3. In generic code, a value cloned or popped through a `mut` parameter counts as a borrow of it, even with `T: std.Storable + std.Clone`: `fn f<T: std.Storable + std.Clone>(mut v: Vec<T>) -> Option<Vec<T>> { .Some(v.clone()) }` is `view_escapes`. Take the field out with `std.mem.take`, clone or pop the local, and put it back.
+4. A wrapped source that borrows (such as `take(from_channel(ch), 7)`) cannot go straight into a function that takes `move source`: `cannot_mutate_immutable_borrow`. Bind it with `let` first, then pass `move`.
+5. An atomic method on a `view std.sync.Atomic<u64>` field fails with `unsupported construct: invalid_bir (rule 44)`. Passing the field to a function that takes the atomic works.
+6. `@derive` of a trait with type parameters is `not_built_yet: trait_call`, so `std.meta` cannot generate a generic pipeline.
+
+## Syntax that is easy to get wrong
+
+- A closure with typed parameters needs its return type: `{ (mut s: S, move m: M) -> Step => ... }`.
+- Match an owned result with `match move f() { ... }`, or its payload is only a view.
+- `loop { ... continue() }`, not `while true`, when every exit is a `return`.
+- `$$` is a literal dollar sign in a string.

@@ -1,0 +1,25 @@
+namespace kvisl.tests
+
+priv fn batches(n: u64, size: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let source = std.iter.range(0, n)
+    kvisl.batches<u64, std.Range>(mut source, size) { move b => out.push(move b) }
+    out
+}
+
+test "the last batch is short and never empty" {
+    assert batches(5, 2) == [[0, 1], [2, 3], [4]]
+    assert batches(4, 2) == [[0, 1], [2, 3]]
+    assert batches(0, 2).is_empty()
+}
+
+test "batching loses nothing and keeps order" {
+    verify.property(seed: 5, trials: 200) { mut t =>
+        let n = t.pick(50)
+        let flat: Vec<u64> = []
+        for b in batches(n, 1 + t.pick(9)) { for x in b { flat.push(x) } }
+        let ok = flat.len() == n
+        for i in 0..flat.len() { if flat[i] != i { ok = false } }
+        ok
+    }
+}
