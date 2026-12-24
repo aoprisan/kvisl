@@ -1,6 +1,7 @@
-/// Windows that are folded for each key on its own: `tumbling_fold_by` and `tumbling_fold_by_live`.
+/// Operators that treat each key on its own: `tumbling_fold_by`, `tumbling_fold_by_live` and
+/// `ChangesBy`. `quiet_by` is in quiet.blood.
 ///
-/// One item can end a window that has results for many keys, so these are only sources, as
+/// One item can end a window that has results for many keys, so the windows are only sources, as
 /// `flatten` is. See docs/adr/0019-windows-by-key.md.
 namespace kvisl
 
@@ -139,5 +140,64 @@ impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + s
             }
         }
         groups_next<T, B, F, R>(mut s.groups)
+    }
+}
+
+priv struct KeyValue<T> { key: u64, value: T }
+
+/// Discards an item whose value equals the last one of the same key. The time does not count.
+pub struct ChangesBy<T, R> {
+    priv max_keys: u64,
+    priv route: R,
+    /// The last value of each key. The key that was seen last is at the end.
+    priv last: Vec<KeyValue<T>>,
+}
+
+pub fn ChangesBy.new<T, R>(max_keys: u64, move route: R) -> ChangesBy<T, R> requires max_keys > 0 {
+    ChangesBy { max_keys, route: move route, last: [] }
+}
+
+pub fn ChangesBy.offer<T: std.Storable + std.Eq + std.Clone, R: Route<Stamped<T>>>(mut c: ChangesBy<T, R>, move item: Stamped<T>) -> Option<Stamped<T>> {
+    let key = c.route.key(item)
+    let same = false
+    for i in 0..c.last.len() {
+        if c.last[i].key == key {
+            same = c.last[i].value == item.value
+            let _ = try c.last.remove(i)
+            break
+        }
+    }
+    if c.last.len() == c.max_keys { let _ = try c.last.remove(0) }
+    c.last.push(KeyValue { key, value: item.value.clone() })
+    if same { return .None }
+    .Some(move item)
+}
+
+/// Always `.None`: `ChangesBy` holds back nothing that is still to come out.
+pub fn ChangesBy.finish<T: std.Storable, R>(mut _c: ChangesBy<T, R>) -> Option<Stamped<T>> { .None }
+
+/// `ChangesBy` over a source. Built by `changes_by`.
+pub struct ChangesBySource<T, R, I> {
+    pub op: ChangesBy<T, R>,
+    pub source: I,
+}
+
+/// The items of `source` whose value differs from the last one of the same key. The first item of
+/// each key is kept. The rest are discarded. Unlike `dedup`, it does not compare the times, and
+/// items of other keys in between make no difference.
+///
+/// It remembers the last value of at most `max_keys` keys. When another one comes, it forgets the
+/// key that has been silent for longest. The next item of that key is then kept, even if its value
+/// is the same, so a change is never lost.
+pub fn changes_by<T: std.Storable + std.Eq + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>>(move source: I, max_keys: u64, move route: R) -> ChangesBySource<T, R, I> requires max_keys > 0 {
+    ChangesBySource { op: ChangesBy.new(max_keys, move route), source: move source }
+}
+
+impl<T: std.Storable + std.Eq + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ChangesBySource<T, R, I> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        .None
     }
 }
