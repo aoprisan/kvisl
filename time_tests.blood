@@ -120,3 +120,36 @@ test "times at the end of the range do not overflow" {
     assert all(kvisl.sample(ListSource.new(xs.clone()), 1)).len() == 2
     assert all(kvisl.tumbling(ListSource.new(xs.clone()), 7, 9)).len() > 0
 }
+
+/// Adds up the values, and counts them through the thousands so that a lost item shows.
+priv struct Total { sum: u64 = 0 }
+
+impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Total {
+    fn add(mut f: Self, move item: kvisl.Stamped<u64>) { f.sum += 1000 + item.value }
+    fn finish(mut f: Self) -> u64 { std.mem.replace(mut f.sum, 0) }
+}
+
+test "tumbling_fold gives one result per window and starts each one afresh" {
+    let xs = stamps([(3, 1), (9, 2), (10, 3), (45, 4)])
+    assert all(kvisl.tumbling_fold(ListSource.new(move xs), 10, Total {})) == stamps([(0, 2003), (10, 1003), (40, 1004)])
+    assert all(kvisl.tumbling_fold(ListSource.new(stamps([])), 10, Total {})).is_empty()
+}
+
+test "tumbling_fold counts a late item in the current window" {
+    let xs = stamps([(12, 1), (3, 2), (20, 3)])
+    assert all(kvisl.tumbling_fold(ListSource.new(move xs), 10, Total {})) == stamps([(10, 2003), (20, 1003)])
+}
+
+test "tumbling_fold equals folding what tumbling stores" {
+    verify.property(seed: 25, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let width = 1 + t.pick(30)
+        let want: Vec<kvisl.Stamped<u64>> = []
+        for w in all(kvisl.tumbling(ListSource.new(xs.clone()), width, 100)) {
+            let sum: u64 = 0
+            for x in w.items { sum += 1000 + x.value }
+            want.push(kvisl.Stamped { at: w.start, value: sum })
+        }
+        all(kvisl.tumbling_fold(ListSource.new(xs.clone()), width, Total {})) == want
+    }
+}

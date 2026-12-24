@@ -1,4 +1,5 @@
-/// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `Tumbling`.
+/// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `Tumbling`,
+/// `TumblingFold`.
 ///
 /// None of them reads a clock. Time moves only when an item arrives, so an operator that is
 /// waiting for time to pass answers when the next item shows that it has, or at `finish`.
@@ -223,5 +224,67 @@ impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Tumbled<T>> for Tumbling
             if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
         }
         s.op.finish()
+    }
+}
+
+/// Sums up a run of items in constant space, whatever that means for the caller: a count, an
+/// average, a maximum. The state is kept in the struct's own fields.
+pub trait Fold<A, B> {
+    /// Takes one more item into the run.
+    fn add(mut f: Self, move item: A)
+    /// Gives the result of the run and clears the state, so that the next `add` starts a new run.
+    /// It is only called after at least one `add`.
+    fn finish(mut f: Self) -> B from {}
+}
+
+/// Folds the items of each window of length `width` as they arrive, and holds none of them.
+/// Window `k` covers `k * width` up to, but not including, `(k + 1) * width`.
+pub struct TumblingFold<F> {
+    priv width: u64,
+    priv clock: Watermark,
+    priv window: u64,
+    priv open: bool,
+    priv f: F,
+}
+
+pub fn TumblingFold.new<F>(width: u64, move f: F) -> TumblingFold<F> requires width > 0 {
+    TumblingFold { width, clock: Watermark {}, window: 0, open: false, f: move f }
+}
+
+/// Gives the result of the window before, if this item starts a later one.
+pub fn TumblingFold.offer<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>>(mut t: TumblingFold<F>, move item: Stamped<T>) -> Option<Stamped<B>> {
+    let window = t.clock.advance(item.at) / t.width
+    let out: Option<Stamped<B>> = if t.open && window != t.window { .Some(Stamped { at: t.window * t.width, value: t.f.finish() }) } else { .None }
+    t.window = window
+    t.open = true
+    t.f.add(move item)
+    move out
+}
+
+/// The result of the last window, even though its time may not be over.
+pub fn TumblingFold.finish<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>>(mut t: TumblingFold<F>) -> Option<Stamped<B>> {
+    if !t.open { return .None }
+    t.open = false
+    .Some(Stamped { at: t.window * t.width, value: t.f.finish() })
+}
+
+/// `TumblingFold` over a source. Built by `tumbling_fold`.
+pub struct TumblingFoldSource<T, F, I> {
+    priv op: TumblingFold<F>,
+    priv source: I,
+}
+
+/// One result of `f` for each window of length `width`, stamped with the window's start. A
+/// window with no items gives nothing. Use `tumbling` if you need the items themselves.
+pub fn tumbling_fold<T: std.Storable, F, I: std.Iter<Stamped<T>>>(move source: I, width: u64, move f: F) -> TumblingFoldSource<T, F, I> requires width > 0 {
+    TumblingFoldSource { op: TumblingFold.new(width, move f), source: move source }
+}
+
+impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>, I: std.Iter<Stamped<T>>> std.Iter<Stamped<B>> for TumblingFoldSource<T, F, I> {
+    fn next(mut s: Self) -> Option<Stamped<B>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish<T, B, F>()
     }
 }
