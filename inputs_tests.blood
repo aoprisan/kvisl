@@ -223,3 +223,70 @@ test "with_latest equals the list version, also when time goes back" {
         all(kvisl.with_latest(ListSource.new(left.clone()), ListSource.new(right.clone()))) == want
     }
 }
+
+priv fn timed_sources(lists: [Vec<kvisl.Stamped<u64>>]) -> Vec<ListSource<kvisl.Stamped<u64>>> {
+    let out: Vec<ListSource<kvisl.Stamped<u64>>> = []
+    for xs in lists { out.push(ListSource.new(xs.clone())) }
+    out
+}
+
+/// Up to `count` lists. The values of list `i` start at `i * 1000`.
+priv fn timed_lanes(mut t: std.Tape, count: u64, back: bool) -> Vec<Vec<kvisl.Stamped<u64>>> {
+    let out: Vec<Vec<kvisl.Stamped<u64>>> = []
+    for i in 0..count {
+        let xs = timed(mut t, back)
+        for x in mut xs { x.value += i * 1000 }
+        out.push(move xs)
+    }
+    out
+}
+
+test "merge_all_by_time puts the earliest first and the first input first on a tie" {
+    let lists: Vec<Vec<kvisl.Stamped<u64>>> = [stamps([(5, 1), (9, 2)]), stamps([]), stamps([(1, 10), (5, 11)]), stamps([(5, 20), (6, 21)])]
+    assert all(kvisl.merge_all_by_time(timed_sources(lists))) == stamps([(1, 10), (5, 1), (5, 11), (5, 20), (6, 21), (9, 2)])
+    let none: Vec<Vec<kvisl.Stamped<u64>>> = []
+    assert all(kvisl.merge_all_by_time(timed_sources(none))).is_empty()
+}
+
+test "merge_all_by_time holds one item of each input" {
+    let lists: Vec<Vec<kvisl.Stamped<u64>>> = [stamps([(1, 1), (2, 2), (3, 3)]), stamps([(7, 4), (8, 5)])]
+    let s = kvisl.merge_all_by_time(timed_sources(lists))
+    for taken in 1..=3 {
+        assert s.next().is_some()
+        assert s.sources[0].pulled == taken
+        assert s.sources[1].pulled == 1
+    }
+}
+
+test "merge_all_by_time equals a stable sort of ordered inputs" {
+    verify.property(seed: 37, trials: 300) { mut t =>
+        let count = t.pick(6)
+        let lists = timed_lanes(mut t, count, false)
+        // All items of time 0 in the order of the inputs, then those of time 1, and so on.
+        let last: u64 = 0
+        for xs in lists { for x in xs { if x.at > last { last = x.at } } }
+        let want: Vec<kvisl.Stamped<u64>> = []
+        for at in 0..=last { for xs in lists { for x in xs { if x.at == at { want.push(x) } } } }
+        all(kvisl.merge_all_by_time(timed_sources(lists))) == want
+    }
+}
+
+test "merge_all_by_time of two inputs equals merge_by_time, also when time goes back" {
+    verify.property(seed: 38, trials: 300) { mut t =>
+        let lists = timed_lanes(mut t, 2, true)
+        all(kvisl.merge_all_by_time(timed_sources(lists))) == all(kvisl.merge_by_time(ListSource.new(lists[0].clone()), ListSource.new(lists[1].clone())))
+    }
+}
+
+test "merge_all_by_time does not ask an input again once it has ended" {
+    for n in 0..4 {
+        for m in 0..4 {
+            let inputs: Vec<StrictTimed> = [StrictTimed { inner: Strict { left: n } }, StrictTimed { inner: Strict { left: 2 } }, StrictTimed { inner: Strict { left: m } }]
+            let merged = kvisl.merge_all_by_time(move inputs)
+            let got: u64 = 0
+            while merged.next().is_some() { got += 1 }
+            assert got == n + 2 + m
+            assert merged.next().is_none()
+        }
+    }
+}

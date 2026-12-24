@@ -43,6 +43,7 @@ Retry these on every toolchain bump.
 6. `@derive` of a trait with type parameters is `not_built_yet: trait_call`, so `std.meta` cannot generate a generic pipeline.
 7. In generic code, `match move ch.recv_timeout(5) { .Ok(x) => .Some(move x), .Err(.Timeout) => .None, .Err(.Closed) => .None }` is `view_escapes` for `x`. With one `.Err(why)` arm and a second `match why` inside it, the same code checks.
 8. An explicit `from` row must also name a generic parameter that is moved into the result: `fn a<C: std.Storable>(ch: std.sync.Channel<u64>, move clock: C) -> S<C> from { ch }` is `view_escapes` until it says `from { ch, clock }`.
+9. A list of sources that borrow cannot go through a generic function. With `struct M<I> { v: Vec<I> }`, `fn many<T: std.Storable, I: std.Iter<T>>(move v: Vec<I>) -> M<I> { M { v: move v } }` checks, but a call where `I` holds a `view` is refused when it is built: `unsupported ownership: BIR ownership rule BorrowedReturn`. Starting with an empty `M` and pushing each source works, hence `MergeAllSource.new` and `add`. `blood check` does not show this, so test every operator over a channel.
 
 ## Syntax that is easy to get wrong
 

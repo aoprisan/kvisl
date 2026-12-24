@@ -327,6 +327,129 @@ test "send_by stops at an item for a consumer that left" {
     }
 }
 
+/// Every `step`th number from `first`, 100 of them, each at its own time.
+priv struct Stepped { first: u64, step: u64, given: u64 = 0 }
+
+impl std.Iter<kvisl.Stamped<u64>> for Stepped {
+    fn next(mut s: Self) -> Option<kvisl.Stamped<u64>> {
+        if s.given == 100 { return .None }
+        let at = s.first + s.step * s.given
+        s.given += 1
+        .Some(kvisl.Stamped { at, value: at })
+    }
+}
+
+test "merge_all_by_time joins one channel per sensor" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(1)
+        let b: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(5)
+        let c: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(2)
+        scope {
+            let one = fork {
+                let source = Stepped { first: 0, step: 3 }
+                let _ = kvisl.send_all(mut source, a.sink())
+            }
+            let two = fork {
+                let source = Stepped { first: 1, step: 3 }
+                let _ = kvisl.send_all(mut source, b.sink())
+            }
+            let three = fork {
+                let source = Stepped { first: 2, step: 3 }
+                let _ = kvisl.send_all(mut source, c.sink())
+            }
+            let merged: kvisl.MergeAllByTimeSource<u64, kvisl.ChannelSource<kvisl.Stamped<u64>>> = kvisl.MergeAllByTimeSource.new()
+            merged.add(kvisl.from_channel(a))
+            merged.add(kvisl.from_channel(b))
+            merged.add(kvisl.from_channel(c))
+            assert [x.value for x in all(move merged)] == [i for i in 0..300]
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+            std.tasks.Task.join_ok(move three)
+        }
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+        std.sync.Channel.release(move c)
+    }
+}
+
+test "merge_all takes turns between channels" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = kvisl.channel(1)
+        let b: std.sync.Channel<u64> = kvisl.channel(1)
+        scope {
+            let one = fork {
+                let source = std.iter.range(0, 5)
+                let _ = kvisl.send_all(mut source, a.sink())
+            }
+            let two = fork {
+                let source = std.iter.range(10, 12)
+                let _ = kvisl.send_all(mut source, b.sink())
+            }
+            let merged: kvisl.MergeAllSource<kvisl.ChannelSource<u64>> = kvisl.MergeAllSource.new()
+            merged.add(kvisl.from_channel(a))
+            merged.add(kvisl.from_channel(b))
+            assert all(move merged) == [0, 10, 1, 11, 2, 3, 4]
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
+/// Gives 0 to 9, each at its own time, and counts what was pulled.
+priv struct Ten { pulled: view std.sync.Atomic<u64>, next: u64 = 0 }
+
+impl std.Iter<kvisl.Stamped<u64>> for Ten {
+    fn next(mut s: Self) -> Option<kvisl.Stamped<u64>> {
+        if s.next == 10 { return .None }
+        s.next += 1
+        count_one(s.pulled)
+        .Some(kvisl.Stamped { at: s.next - 1, value: s.next - 1 })
+    }
+}
+
+priv struct AlwaysFirst {}
+
+impl kvisl.Route<kvisl.Stamped<u64>> for AlwaysFirst {
+    fn key(mut _f: Self, _item: kvisl.Stamped<u64>) -> u64 { 0 }
+}
+
+priv fn joined(a: std.sync.Channel<kvisl.Stamped<u64>>, b: std.sync.Channel<kvisl.Stamped<u64>>) -> Vec<kvisl.Stamped<u64>> from {} {
+    let merged: kvisl.MergeAllByTimeSource<u64, kvisl.ChannelSource<kvisl.Stamped<u64>>> = kvisl.MergeAllByTimeSource.new()
+    merged.add(kvisl.from_channel(a))
+    merged.add(kvisl.from_channel(b))
+    all(move merged)
+}
+
+test "joining the channels of one send_by by time can get stuck, as the docs say" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(1)
+        let b: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(1)
+        let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        scope {
+            let producer = fork {
+                let sinks = Vec.new_linear<std.sync.Sink<kvisl.Stamped<u64>>>()
+                sinks.push_linear(a.sink())
+                sinks.push_linear(b.sink())
+                let source = Ten { pulled }
+                kvisl.send_by(mut source, move sinks, AlwaysFirst {})
+            }
+            let consumer = fork { joined(a, b) }
+            // The merge holds one item and waits for `b`. One is in `a`, and one waits for room.
+            while pulled.load(.SeqCst) < 3 { pause(std.time.nanos(1000)) }
+            pause(std.time.millis(20))
+            assert pulled.load(.SeqCst) == 3
+            // Ending `b` is what gets it going again.
+            std.sync.Channel.close(b)
+            assert std.tasks.Task.join_ok(move consumer).len() == 10
+            assert std.tasks.Task.join_ok(move producer).counts == [10, 0]
+        }
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
 test "time operators carry text" {
     let kept = all(kvisl.throttle(kvisl.take(Words {}, 5), 2))
     assert [w.value.clone() for w in kept] == ["word 0", "word 2", "word 4"]

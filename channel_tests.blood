@@ -1,0 +1,226 @@
+/// Every operator over a channel. `blood check` accepts some generic code that cannot be built for a
+/// source that borrows (compiler finding 9 in CLAUDE.md), and only a test over a channel shows it.
+/// `merge_all`, `merge_all_by_time`, `take`, `flatten` and `debounce_live` have theirs elsewhere.
+namespace kvisl.tests
+
+/// A closed channel that holds `xs`. It is filled by a real task, because `--release` runs a
+/// blocking call only next to one.
+priv fn filled<T: std.Storable + std.Portable + std.Clone>(xs: Vec<T>) -> std.sync.Channel<T> from {} needs { std.tasks.Tasks } {
+    let ch: std.sync.Channel<T> = kvisl.channel(100)
+    scope {
+        let filling = fork { for x in xs { let _ = ch.send(x.clone()) } }
+        std.tasks.Task.join_ok(move filling)
+    }
+    std.sync.Channel.close(ch)
+    ch
+}
+
+priv fn plain() -> Vec<u64> { [1, 1, 2, 3, 3, 4, 8, 2] }
+
+priv fn at_times() -> Vec<kvisl.Stamped<u64>> { stamps([(1, 1), (4, 2), (13, 3), (15, 4), (16, 5), (50, 6)]) }
+
+test "dedup over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.dedup(kvisl.from_channel(a))
+        assert all(move source) == all(kvisl.dedup(ListSource.new(plain())))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "scan over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.scan(kvisl.from_channel(a), Sum {})
+        assert all(move source) == all(kvisl.scan(ListSource.new(plain()), Sum {}))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "filter over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.filter(kvisl.from_channel(a), Multiples { of: 2 })
+        assert all(move source) == all(kvisl.filter(ListSource.new(plain()), Multiples { of: 2 }))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "take_while over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.take_while(kvisl.from_channel(a), Below { limit: 4 })
+        assert all(move source) == all(kvisl.take_while(ListSource.new(plain()), Below { limit: 4 }))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "skip over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.skip(kvisl.from_channel(a), 2)
+        assert all(move source) == all(kvisl.skip(ListSource.new(plain()), 2))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "pairwise over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.pairwise(kvisl.from_channel(a))
+        assert all(move source) == all(kvisl.pairwise(ListSource.new(plain())))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "window over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.window(kvisl.from_channel(a), 2)
+        assert all(move source) == all(kvisl.window(ListSource.new(plain()), 2))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "batch over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.batch(kvisl.from_channel(a), 2)
+        assert all(move source) == all(kvisl.batch(ListSource.new(plain()), 2))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "merge over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let b: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.merge(kvisl.from_channel(a), kvisl.from_channel(b))
+        assert all(move source) == all(kvisl.merge(ListSource.new(plain()), ListSource.new(plain())))
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
+test "zip over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let b: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.zip(kvisl.from_channel(a), kvisl.from_channel(b))
+        assert all(move source) == all(kvisl.zip(ListSource.new(plain()), ListSource.new(plain())))
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
+test "throttle over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.throttle(kvisl.from_channel(a), 10)
+        assert all(move source) == all(kvisl.throttle(ListSource.new(at_times()), 10))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "debounce over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.debounce(kvisl.from_channel(a), 10)
+        assert all(move source) == all(kvisl.debounce(ListSource.new(at_times()), 10))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "sample over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.sample(kvisl.from_channel(a), 10)
+        assert all(move source) == all(kvisl.sample(ListSource.new(at_times()), 10))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "tumbling over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.tumbling(kvisl.from_channel(a), 10, 2)
+        assert all(move source) == all(kvisl.tumbling(ListSource.new(at_times()), 10, 2))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "tumbling_fold over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.tumbling_fold(kvisl.from_channel(a), 10, Total {})
+        assert all(move source) == all(kvisl.tumbling_fold(ListSource.new(at_times()), 10, Total {}))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "sessions over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.sessions(kvisl.from_channel(a), 10, 2)
+        assert all(move source) == all(kvisl.sessions(ListSource.new(at_times()), 10, 2))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "merge_by_time over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let b: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.merge_by_time(kvisl.from_channel(a), kvisl.from_channel(b))
+        assert all(move source) == all(kvisl.merge_by_time(ListSource.new(at_times()), ListSource.new(at_times())))
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
+test "with_latest over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let b: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.with_latest(kvisl.from_channel(a), kvisl.from_channel(b))
+        assert all(move source) == all(kvisl.with_latest(ListSource.new(at_times()), ListSource.new(at_times())))
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
+test "sample_live over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.sample_live(kvisl.from_channel_live(a, 1_000_000, Steps {}), 10)
+        assert all(move source) == all(kvisl.sample(ListSource.new(at_times()), 10))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "tumbling_live over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.tumbling_live(kvisl.from_channel_live(a, 1_000_000, Steps {}), 10, 2)
+        assert all(move source) == all(kvisl.tumbling(ListSource.new(at_times()), 10, 2))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "tumbling_fold_live over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.tumbling_fold_live(kvisl.from_channel_live(a, 1_000_000, Steps {}), 10, Total {})
+        assert all(move source) == all(kvisl.tumbling_fold(ListSource.new(at_times()), 10, Total {}))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "sessions_live over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.sessions_live(kvisl.from_channel_live(a, 1_000_000, Steps {}), 10, 2)
+        assert all(move source) == all(kvisl.sessions(ListSource.new(at_times()), 10, 2))
+        std.sync.Channel.release(move a)
+    }
+}

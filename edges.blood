@@ -116,7 +116,8 @@ pub trait Route<T> {
 /// If a consumer closes its channel, this stops at the first item meant for it and gives that
 /// item back: the item cannot go elsewhere without breaking the rule above.
 ///
-/// Each consumer must read without waiting for another one, as for `send_each`. It releases the
+/// Each consumer must read without waiting for another one, as for `send_each`. So do not join
+/// the channels again with `merge_all` or `merge_all_by_time`. It releases the
 /// sinks when it returns, so that every consumer sees the end.
 pub fn send_by<T: std.Storable + std.Portable, F: Route<T>, I: std.Iter<T>>(mut source: I, move sinks: Vec<std.sync.Sink<T>>, move f: F) -> SentEach<T> requires sinks.len() > 0 {
     let counts: Vec<u64> = [0 for _ in 0..sinks.len()]
