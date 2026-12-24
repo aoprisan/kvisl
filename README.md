@@ -37,7 +37,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `sessions`, over `Stamped<T>` |
 | Several inputs | `merge`, `merge_all`, `zip`, `merge_by_time`, `with_latest` |
 | Live | `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `sessions_live` |
-| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_each` |
+| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_each`, `send_by` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `filter`, `skip`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
@@ -54,6 +54,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
+- `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
 
 The operators with one input, except `flatten`, also exist as plain values (`kvisl.Dedup.new()`, then `offer` and `finish`) for code that pushes items itself.
 

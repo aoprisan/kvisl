@@ -1,6 +1,6 @@
 /// Where threads meet streams: a bounded `std.sync.Channel` on one side and a source on the other.
 ///
-/// The producer runs `send_all`, or `send_each` for several consumers, and a consumer pulls from
+/// The producer runs `send_all`, or `send_each` or `send_by` for several consumers, and a consumer pulls from
 /// `from_channel`. The channel holds at
 /// most its bound, and the producer holds one item more while it waits for room.
 ///
@@ -55,13 +55,14 @@ pub fn send_all<T: std.Storable + std.Portable, I: std.Iter<T>>(mut source: I, m
     .All { count }
 }
 
-/// How `send_each` ended.
+/// How `send_each` or `send_by` ended.
 @derive(Eq, Show)
 pub struct SentEach<T> {
     /// How many items each sink took, in the order the sinks were given.
     pub counts: Vec<u64>,
-    /// `.None` if the source ended. Otherwise every channel was closed, and this item had been
-    /// pulled from the source but reached no one. Nothing after it was pulled.
+    /// `.None` if the source ended. Otherwise this item had been pulled from the source but
+    /// reached no one, because every channel it could go to was closed. Nothing after it was
+    /// pulled.
     pub unsent: Option<T>,
 }
 
@@ -94,6 +95,44 @@ pub fn send_each<T: std.Storable + std.Portable + std.Clone, I: std.Iter<T>>(mut
         if !taken {
             unsent = .Some(move item)
             break
+        }
+    }
+    sinks.drain_with { move sink => std.sync.Sink.release(move sink) }
+    SentEach { counts: move counts, unsent: move unsent }
+}
+
+/// Gives the key of an item, for `send_by`: a sensor's number, or a hash of its name.
+pub trait Route<T> {
+    fn key(mut f: Self, item: T) -> u64
+}
+
+/// Pulls `source` and sends each item to one sink: number `key % sinks.len()`, from 0. The next
+/// item is not asked for until the last one is in its channel.
+///
+/// Items with the same key go to the same sink and stay in order. There is no order between
+/// sinks. A full channel holds up the others too, because the next item may be for them but
+/// cannot be reached.
+///
+/// If a consumer closes its channel, this stops at the first item meant for it and gives that
+/// item back: the item cannot go elsewhere without breaking the rule above.
+///
+/// Each consumer must read without waiting for another one, as for `send_each`. It releases the
+/// sinks when it returns, so that every consumer sees the end.
+pub fn send_by<T: std.Storable + std.Portable, F: Route<T>, I: std.Iter<T>>(mut source: I, move sinks: Vec<std.sync.Sink<T>>, move f: F) -> SentEach<T> requires sinks.len() > 0 {
+    let counts: Vec<u64> = [0 for _ in 0..sinks.len()]
+    let unsent: Option<T> = .None
+    while move source.next() is .Some(item) {
+        let to = f.key(item) % sinks.len()
+        match move sinks[to].send(move item) {
+            .Ok(_) => { counts[to] += 1 }
+            .Err(.Closed { item }) => {
+                unsent = .Some(move item)
+                break
+            }
+            .Err(.Full { item }) => {
+                unsent = .Some(move item)
+                break
+            }
         }
     }
     sinks.drain_with { move sink => std.sync.Sink.release(move sink) }

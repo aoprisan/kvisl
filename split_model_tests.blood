@@ -1,0 +1,197 @@
+/// A model of `send_each` and `send_by` with two channels and two consumers, each of which may
+/// stop at any time. Like `model_tests.blood`, it takes one channel operation as one step.
+namespace kvisl.tests
+
+@derive(Copy)
+priv enum Way { Each, By }
+
+/// `OneThread` is the mistake the docs warn of: the second channel is read only after the first
+/// has ended.
+@derive(Copy)
+priv enum Slip { None, OneThread, SkipsFull, LeavesOpen }
+
+@derive(Copy)
+priv struct Split { bound: u64, items: u64, way: Way, slip: Slip }
+
+@derive(Copy, Eq, std.Hash)
+priv enum Sender { Pulling, Sending, Stopped, Done }
+
+/// One channel and its consumer.
+@derive(Eq, std.Hash)
+priv struct Lane {
+    /// Reads to the end and never stops first.
+    patient: bool,
+    queue: Vec<u64> = [],
+    got: Vec<u64> = [],
+    closed: bool = false,
+    /// The consumer closed it, and not the sender.
+    left: bool = false,
+    done: bool = false,
+}
+
+@derive(Eq, std.Hash)
+priv struct SplitState {
+    pulled: u64 = 0,
+    /// The item being sent, or the one given back after `Stopped`. It is number `pulled - 1`.
+    held: bool = false,
+    /// Which lane is next for the item.
+    to: u64 = 0,
+    taken: bool = false,
+    sender: Sender = .Pulling,
+    lanes: Vec<Lane>,
+}
+
+@derive(Copy, Eq, std.Hash)
+priv enum SplitAct {
+    Pull,
+    SourceEnds,
+    /// `send` to the next lane finds room, or finds it closed.
+    Send,
+    Recv { lane: u64 },
+    RecvEnds { lane: u64 },
+    Leave { lane: u64 },
+    Idle,
+}
+
+priv fn split_step(m: Split, s: SplitState, a: SplitAct) -> Option<SplitState> {
+    let n = s.clone()
+    match a {
+        .Pull => {
+            if !(s.sender is .Pulling) || s.pulled == m.items { return .None }
+            n.held = true
+            n.taken = false
+            n.to = match m.way { .Each => 0, .By => s.pulled % 2 }
+            n.pulled += 1
+            n.sender = .Sending
+        }
+        .SourceEnds => {
+            if !(s.sender is .Pulling) { return .None }
+            n.sender = .Done
+            n = close_all(m, move n)
+        }
+        .Send => {
+            if !(s.sender is .Sending) { return .None }
+            let full = !s.lanes[s.to].closed && s.lanes[s.to].queue.len() >= m.bound
+            if full && !(m.slip is .SkipsFull) { return .None }
+            if !full && !s.lanes[s.to].closed {
+                n.lanes[s.to].queue.push(s.pulled - 1)
+                n.taken = true
+            }
+            let last = match m.way { .Each => s.to == 1, .By => true }
+            if !last {
+                n.to += 1
+            } else if n.taken || full {
+                n.held = false
+                n.sender = .Pulling
+            } else {
+                n.sender = .Stopped
+                n = close_all(m, move n)
+            }
+        }
+        .Recv { lane } => {
+            if s.lanes[lane].done || s.lanes[lane].queue.is_empty() || waits(m, s, lane) { return .None }
+            n.lanes[lane].got.push(s.lanes[lane].queue[0])
+            n.lanes[lane].queue = s.lanes[lane].queue.slice(1, s.lanes[lane].queue.len())
+        }
+        .RecvEnds { lane } => {
+            if s.lanes[lane].done || !s.lanes[lane].closed || !s.lanes[lane].queue.is_empty() || waits(m, s, lane) { return .None }
+            n.lanes[lane].done = true
+        }
+        .Leave { lane } => {
+            if s.lanes[lane].done || s.lanes[lane].patient || waits(m, s, lane) { return .None }
+            n.lanes[lane].done = true
+            if !s.lanes[lane].closed {
+                n.lanes[lane].closed = true
+                n.lanes[lane].left = true
+            }
+        }
+        .Idle => {
+            if !(s.sender is .Done | .Stopped) || !s.lanes[0].done || !s.lanes[1].done { return .None }
+        }
+    }
+    .Some(move n)
+}
+
+/// Releasing the last sink closes each channel.
+priv fn close_all(m: Split, move s: SplitState) -> SplitState {
+    if !(m.slip is .LeavesOpen) { for i in 0..2 { s.lanes[i].closed = true } }
+    move s
+}
+
+priv fn waits(m: Split, s: SplitState, lane: u64) -> bool { m.slip is .OneThread && lane == 1 && !s.lanes[0].done }
+
+impl verify.Model<SplitState, SplitAct> for Split {
+    fn init(_m: Self, mut out: Vec<SplitState>) {
+        for a in [true, false] {
+            for b in [true, false] { out.push(SplitState { lanes: [Lane { patient: a }, Lane { patient: b }] }) }
+        }
+    }
+
+    fn actions(m: Self, s: SplitState, mut out: Vec<SplitAct>) {
+        let every: Vec<SplitAct> = [
+            .Pull, .SourceEnds, .Send, .Idle,
+            .Recv { lane: 0 }, .RecvEnds { lane: 0 }, .Leave { lane: 0 },
+            .Recv { lane: 1 }, .RecvEnds { lane: 1 }, .Leave { lane: 1 },
+        ]
+        for a in every { if split_step(m, s, a).is_some() { out.push(a) } }
+    }
+
+    fn step(m: Self, s: SplitState, a: SplitAct) -> Option<SplitState> { split_step(m, s, a) }
+
+    fn check(m: Self, s: SplitState, mut broken: Vec<verify.FailureId>) {
+        for i in 0..2 {
+            let lane = s.lanes[i]
+            if lane.queue.len() > m.bound { broken.push(verify.FailureId.invariant("bound", .Custom("over the bound"))) }
+            // What the lane should have had by now: every item, or every second one.
+            let want: Vec<u64> = []
+            for x in 0..s.pulled {
+                let mine = match m.way { .Each => true, .By => x % 2 == i }
+                let pending = s.held && x + 1 == s.pulled && s.to <= i
+                if mine && !pending { want.push(x) }
+            }
+            let seen = lane.got.clone()
+            for x in lane.queue { seen.push(x) }
+            // A lane whose consumer left has the first part of it. Any other has all of it.
+            let whole = seen.len() == want.len() || (lane.left && seen.len() < want.len())
+            for k in 0..seen.len() { if whole && seen[k] != want[k] { whole = false } }
+            if !whole { broken.push(verify.FailureId.invariant("items", .Custom("lost, duplicated or out of order"))) }
+        }
+    }
+}
+
+impl verify.Named<SplitAct> for Split {
+    fn action_name(_m: Self, a: SplitAct) -> str {
+        match a {
+            .Pull => "pull",
+            .SourceEnds => "source ends",
+            .Send => "send",
+            .Recv { lane } => "recv $lane",
+            .RecvEnds { lane } => "recv ends $lane",
+            .Leave { lane } => "leave $lane",
+            .Idle => "idle",
+        }
+    }
+}
+
+priv fn split_proof(way: Way, bound: u64, slip: Slip) -> verify.Proof<SplitAct> {
+    verify.spec<Split, SplitState, SplitAct>(Split { bound, items: 4, way, slip }).try_explore(.{ name: "split", max_states: .Some(200_000), deadlock: true }).verdict
+}
+
+test "send_each loses nothing and never deadlocks" {
+    for bound in 1..=2 { split_proof(.Each, bound, .None).assert_proved() }
+}
+
+test "send_by loses nothing and never deadlocks" {
+    for bound in 1..=2 { split_proof(.By, bound, .None).assert_proved() }
+}
+
+test "the split model catches one thread that reads the channels in turn" {
+    verify.breaks("one thread, each", split_proof(.Each, 1, .OneThread), kind: .Some(.Deadlock)).assert_caught()
+    verify.breaks("one thread, by", split_proof(.By, 1, .OneThread), kind: .Some(.Deadlock)).assert_caught()
+}
+
+test "the split model catches a dropped item and channels left open" {
+    verify.breaks("skips full, each", split_proof(.Each, 1, .SkipsFull), op: .Some("items")).assert_caught()
+    verify.breaks("skips full, by", split_proof(.By, 1, .SkipsFull), op: .Some("items")).assert_caught()
+    verify.breaks("leaves open", split_proof(.Each, 1, .LeavesOpen), kind: .Some(.Deadlock)).assert_caught()
+}

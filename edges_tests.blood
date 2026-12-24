@@ -276,6 +276,57 @@ test "send_each goes on without a consumer that leaves, and stops after the last
     }
 }
 
+/// The key is the item itself.
+priv struct Itself {}
+
+impl kvisl.Route<u64> for Itself {
+    fn key(mut _f: Self, item: u64) -> u64 { item }
+}
+
+test "send_by gives each item to one consumer, in order for its key" {
+    provide { std.tasks.PoolTasks } {
+        for count in [0u64, 1, 5, 501] {
+            let a: std.sync.Channel<u64> = kvisl.channel(1)
+            let b: std.sync.Channel<u64> = kvisl.channel(3)
+            scope {
+                let producer = fork {
+                    let source = std.iter.range(0, count)
+                    kvisl.send_by(mut source, both(a, b), Itself {})
+                }
+                let other = fork { all(kvisl.from_channel(b)) }
+                let even = [i for i in 0..count if i % 2 == 0]
+                let odd = [i for i in 0..count if i % 2 == 1]
+                assert all(kvisl.from_channel(a)) == even
+                assert std.tasks.Task.join_ok(move other) == odd
+                assert std.tasks.Task.join_ok(move producer) == kvisl.SentEach { counts: [even.len(), odd.len()], unsent: .None }
+            }
+            std.sync.Channel.release(move a)
+            std.sync.Channel.release(move b)
+        }
+    }
+}
+
+test "send_by stops at an item for a consumer that left" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = kvisl.channel(1)
+        let b: std.sync.Channel<u64> = kvisl.channel(1)
+        let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        std.sync.Channel.close(b)
+        scope {
+            let producer = fork {
+                let source = Numbers { pulled }
+                kvisl.send_by(mut source, both(a, b), Itself {})
+            }
+            // 0 goes to `a`. 1 is for `b`, which is closed.
+            assert all(kvisl.from_channel(a)) == [0]
+            assert std.tasks.Task.join_ok(move producer) == kvisl.SentEach { counts: [1, 0], unsent: .Some(1) }
+            assert pulled.load(.SeqCst) == 2
+        }
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
 test "time operators carry text" {
     let kept = all(kvisl.throttle(kvisl.take(Words {}, 5), 2))
     assert [w.value.clone() for w in kept] == ["word 0", "word 2", "word 4"]

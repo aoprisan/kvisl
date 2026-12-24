@@ -22,5 +22,5 @@ Streams could be joined but not split. A pulled source has one consumer: if two 
 - A consumer that leaves misses the rest. `counts` says how many items its channel took.
 - Every item is cloned once per open sink.
 - One thread that reads the channels one after the other can wait forever. The docs say so; nothing checks it.
-- The `verify` model of ADR 3 covers one channel. This has threaded tests, but no model of its own.
+- The `verify` model of ADR 3 covers one channel. ADR 14 adds one for this.
 - `Sink` is linear, so the list is built with `Vec.new_linear` and `push_linear`.

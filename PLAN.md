@@ -21,5 +21,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 15. **Look up by time.** Done. `with_latest` gives each left item with the newest right item up to its time. Checked with a property test against a list version, also when time goes back.
 16. **Sessions.** Done. `sessions` groups items until a gap. Checked with property tests against a list version and against `debounce`.
 17. **Live pipelines.** Done. `from_channel_live` and the `_live` operators, so that a quiet channel does not hold back a result inside a pipeline. A property test compares each with its namesake.
+18. **Route by key.** Done. `send_by` sends each item to one of several channels. A `verify` model covers it and `send_each`, with planted mistakes that it must catch.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
