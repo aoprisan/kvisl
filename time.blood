@@ -1,5 +1,5 @@
 /// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `Tumbling`,
-/// `TumblingFold`.
+/// `TumblingFold`, `Sessions`.
 ///
 /// None of them reads a clock. Time moves only when an item arrives, so an operator that is
 /// waiting for time to pass answers when the next item shows that it has, or at `finish`. A
@@ -328,5 +328,78 @@ impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>, I: std.Iter<Stamp
             if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
         }
         s.op.finish<T, B, F>()
+    }
+}
+
+/// Items that came close together, or a part of them if there were more than the bound.
+@derive(Eq, Show)
+pub struct Session<T> {
+    /// The items in order of arrival. Never empty.
+    pub items: Vec<Stamped<T>>,
+    /// Whether another part of this same session follows.
+    pub more: bool,
+}
+
+/// Groups items into sessions: a session goes on until `gap` passes with no item. At most `max`
+/// items are held: a longer session comes out in parts, and nothing is discarded.
+pub struct Sessions<T> {
+    priv gap: u64,
+    priv max: u64,
+    priv clock: Watermark,
+    priv since: u64,
+    priv held: Vec<Stamped<T>>,
+}
+
+pub fn Sessions.new<T>(gap: u64, max: u64) -> Sessions<T> requires gap > 0 && max > 0 {
+    Sessions { gap, max, clock: Watermark {}, since: 0, held: [] }
+}
+
+/// Gives what was held if `gap` passed before this item, or if the item does not fit in the bound.
+pub fn Sessions.offer<T: std.Storable>(mut s: Sessions<T>, move item: Stamped<T>) -> Option<Session<T>> {
+    let now = seen(mut s.clock, item.at)
+    let same = now - s.since < s.gap
+    s.since = now
+    if s.held.is_empty() || (same && s.held.len() < s.max) {
+        s.held.push(move item)
+        return .None
+    }
+    let items = std.mem.take(mut s.held)
+    s.held.push(move item)
+    .Some(Session { items: move items, more: same })
+}
+
+/// Says that it is now `now`, with no new item. Gives what is held, if the session is over. Later
+/// items count as no earlier than `now`.
+pub fn Sessions.advance<T: std.Storable>(mut s: Sessions<T>, now: u64) -> Option<Session<T>> {
+    let now = seen(mut s.clock, now)
+    if now - s.since < s.gap { return .None }
+    s.finish()
+}
+
+/// The last session: the end of the input ends it too.
+pub fn Sessions.finish<T: std.Storable>(mut s: Sessions<T>) -> Option<Session<T>> {
+    if s.held.is_empty() { return .None }
+    .Some(Session { items: std.mem.take(mut s.held), more: false })
+}
+
+/// `Sessions` over a source. Built by `sessions`.
+pub struct SessionsSource<T, I> {
+    priv op: Sessions<T>,
+    priv source: I,
+}
+
+/// The items of `source` in sessions that end when `gap` passes with no item, holding at most
+/// `max` items at once. A session comes out only when a later item, or the end, shows that it is
+/// over.
+pub fn sessions<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, gap: u64, max: u64) -> SessionsSource<T, I> requires gap > 0 && max > 0 {
+    SessionsSource { op: Sessions.new(gap, max), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Session<T>> for SessionsSource<T, I> {
+    fn next(mut s: Self) -> Option<Session<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish()
     }
 }

@@ -221,3 +221,82 @@ test "advance changes when results come, not which" {
             && folded == all(kvisl.tumbling_fold(ListSource.new(xs.clone()), len, Total {}))
     }
 }
+
+test "a session ends after a gap, not at a fixed time" {
+    let xs = stamps([(8, 1), (12, 2), (21, 3), (31, 4), (100, 5)])
+    let got = all(kvisl.sessions(ListSource.new(move xs), 10, 100))
+    assert got == [
+        kvisl.Session { items: stamps([(8, 1), (12, 2), (21, 3)]), more: false },
+        kvisl.Session { items: stamps([(31, 4)]), more: false },
+        kvisl.Session { items: stamps([(100, 5)]), more: false },
+    ]
+    assert all(kvisl.sessions(ListSource.new(stamps([])), 10, 100)).is_empty()
+}
+
+test "a long session comes out in parts" {
+    let xs = stamps([(0, 1), (1, 2), (2, 3), (50, 4), (51, 5)])
+    let got = all(kvisl.sessions(ListSource.new(move xs), 10, 2))
+    assert got == [
+        kvisl.Session { items: stamps([(0, 1), (1, 2)]), more: true },
+        kvisl.Session { items: stamps([(2, 3)]), more: false },
+        kvisl.Session { items: stamps([(50, 4), (51, 5)]), more: false },
+    ]
+}
+
+test "sessions equals the list version, loses nothing and keeps its bound" {
+    verify.property(seed: 27, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let gap = 1 + t.pick(12)
+        let max = 1 + t.pick(5)
+        let now = effective(xs)
+        let want: Vec<kvisl.Session<u64>> = []
+        let i: u64 = 0
+        while i < xs.len() {
+            let part: Vec<kvisl.Stamped<u64>> = [xs[i]]
+            i += 1
+            while i < xs.len() && now[i] - now[i - 1] < gap && part.len() < max {
+                part.push(xs[i])
+                i += 1
+            }
+            let more = i < xs.len() && now[i] - now[i - 1] < gap
+            want.push(kvisl.Session { items: move part, more })
+        }
+        all(kvisl.sessions(ListSource.new(xs.clone()), gap, max)) == want
+    }
+}
+
+test "the last item of each session is what debounce keeps" {
+    verify.property(seed: 28, trials: 300) { mut t =>
+        let xs = timed(mut t, true)
+        let gap = 1 + t.pick(12)
+        let last: Vec<kvisl.Stamped<u64>> = []
+        for s in all(kvisl.sessions(ListSource.new(xs.clone()), gap, 100)) { last.push(s.items[s.items.len() - 1]) }
+        last == all(kvisl.debounce(ListSource.new(xs.clone()), gap))
+    }
+}
+
+test "advance ends a session early, but changes nothing else" {
+    let s: kvisl.Sessions<u64> = kvisl.Sessions.new(10, 5)
+    assert s.advance(3).is_none()
+    assert s.offer(kvisl.Stamped { at: 5, value: 1 }).is_none()
+    assert s.advance(14).is_none()
+    assert s.advance(15) == .Some(kvisl.Session { items: stamps([(5, 1)]), more: false })
+    assert s.advance(99).is_none()
+    assert s.finish().is_none()
+
+    verify.property(seed: 29, trials: 300) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let gap = 1 + t.pick(12)
+        let max = 1 + t.pick(5)
+        let op: kvisl.Sessions<u64> = kvisl.Sessions.new(gap, max)
+        let got: Vec<kvisl.Session<u64>> = []
+        for i in 0..xs.len() {
+            let from: u64 = if i == 0 { 0 } else { now[i - 1] }
+            for _ in 0..t.pick(3) { put(mut got, op.advance(from + t.pick(now[i] - from + 1))) }
+            put(mut got, op.offer(xs[i]))
+        }
+        put(mut got, op.finish())
+        got == all(kvisl.sessions(ListSource.new(xs.clone()), gap, max))
+    }
+}

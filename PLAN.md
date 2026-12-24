@@ -19,5 +19,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 13. **Quiet live sources.** Done. `advance(now)` on the time operators that hold something back. Property tests show that it changes when results come, not which.
 14. **Split a stream.** Done. `send_each` sends every item to several channels at the pace of the slowest consumer. Threaded tests cover the bound and consumers that leave.
 15. **Look up by time.** Done. `with_latest` gives each left item with the newest right item up to its time. Checked with a property test against a list version, also when time goes back.
+16. **Sessions.** Done. `sessions` groups items until a gap. Checked with property tests against a list version and against `debounce`.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
