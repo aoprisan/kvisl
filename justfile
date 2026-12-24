@@ -17,4 +17,12 @@ test *args:
 bench:
     blood bench
 
-ci: check test
+# Draw the pictures of the docs again
+docs:
+    python3 docs/build.py
+
+# Check that the docs match the code
+check-docs:
+    python3 docs/build.py --check
+
+ci: check test check-docs

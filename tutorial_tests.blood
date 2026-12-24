@@ -1,0 +1,278 @@
+/// The code of the lessons in docs/tutorial, so that it is compiled and run. `docs/build.py --check`
+/// fails if a lesson shows code that is not here.
+namespace kvisl.tests.tutorial
+
+// Lesson 1
+
+/// Counts down from `left` to 1.
+struct Countdown { left: u64 }
+
+impl std.Iter<u64> for Countdown {
+    fn next(mut c: Self) -> Option<u64> {
+        if c.left == 0 { return .None }
+        let now = c.left
+        c.left -= 1
+        .Some(now)
+    }
+}
+
+test "a source" {
+    let source = Countdown { left: 3 }
+    assert source.next() == .Some(3)
+    assert source.next() == .Some(2)
+    assert source.next() == .Some(1)
+    assert source.next() == .None
+}
+
+test "an operator" {
+    let source = kvisl.take(Countdown { left: 1_000_000 }, 2)
+    assert source.next() == .Some(1_000_000)
+    assert source.next() == .Some(999_999)
+    assert source.next() == .None
+}
+
+struct Double {}
+
+impl kvisl.Step<u64, u64> for Double {
+    fn step(mut _f: Self, move x: u64) -> u64 { x * 2 }
+}
+
+struct AtLeast { limit: u64 }
+
+impl kvisl.Keep<u64> for AtLeast {
+    fn keep(mut f: Self, item: u64) -> bool { item >= f.limit }
+}
+
+test "a chain" {
+    let doubled = kvisl.scan(Countdown { left: 5 }, Double {})
+    let big = kvisl.filter(move doubled, AtLeast { limit: 5 })
+    let got: Vec<u64> = []
+    while big.next() is .Some(x) { got.push(x) }
+    assert got == [10, 8, 6]
+}
+
+struct Largest { seen: u64 = 0 }
+
+impl kvisl.Fold<u64, u64> for Largest {
+    fn add(mut f: Self, move x: u64) { f.seen = std.num.max(f.seen, x) }
+    fn finish(mut f: Self) -> u64 {
+        let largest = f.seen
+        f.seen = 0
+        largest
+    }
+}
+
+test "one result" {
+    let source = Countdown { left: 5 }
+    let largest: Option<u64> = kvisl.fold(mut source, Largest {})
+    assert largest == .Some(5)
+}
+
+// Lesson 2
+
+/// A list of (time, value) as a source.
+struct Readings { list: Vec<(u64, u64)>, place: u64 = 0 }
+
+impl std.Iter<kvisl.Stamped<u64>> for Readings {
+    fn next(mut r: Self) -> Option<kvisl.Stamped<u64>> {
+        if r.place == r.list.len() { return .None }
+        let pair = r.list[r.place]
+        r.place += 1
+        .Some(kvisl.Stamped { at: pair.0, value: pair.1 })
+    }
+}
+
+fn readings(move list: Vec<(u64, u64)>) -> Readings { Readings { list: move list } }
+
+struct Average { sum: u64 = 0, count: u64 = 0 }
+
+impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Average {
+    fn add(mut f: Self, move r: kvisl.Stamped<u64>) {
+        f.sum += r.value
+        f.count += 1
+    }
+    fn finish(mut f: Self) -> u64 {
+        let average = f.sum / f.count
+        f.sum = 0
+        f.count = 0
+        average
+    }
+}
+
+test "an average per minute" {
+    // Times in seconds, temperatures in degrees.
+    let source = readings([(0, 20), (20, 22), (40, 24), (70, 30), (100, 32)])
+    let minutes = kvisl.tumbling_fold(move source, 60, Average {})
+    // The first minute is over when the reading at 70 comes.
+    assert minutes.next() == .Some(kvisl.Stamped { at: 0, value: 22 })
+    // The second is over because the readings are.
+    assert minutes.next() == .Some(kvisl.Stamped { at: 60, value: 31 })
+    assert minutes.next() == .None
+}
+
+test "late readings" {
+    let source = readings([(10, 1), (65, 3), (50, 2), (130, 4)])
+    let ordered = kvisl.reorder(move source, 30, 1000)
+    let minutes = kvisl.tumbling(move ordered, 60, 1000)
+    assert minutes.next() == .Some(kvisl.Tumbled { start: 0, items: [kvisl.Stamped { at: 10, value: 1 }, kvisl.Stamped { at: 50, value: 2 }], more: false })
+}
+
+// Lesson 3
+
+test "two sensors side by side" {
+    let temperature = readings([(10, 20), (20, 21), (30, 22)])
+    let pressure = readings([(5, 1000), (25, 1003)])
+    let both = kvisl.with_latest(move temperature, move pressure)
+    let got: Vec<(u64, u64)> = []
+    while both.next() is .Some(pair) {
+        if pair.1 is .Some(p) { got.push((pair.0.value, p.value)) }
+    }
+    assert got == [(20, 1000), (21, 1000), (22, 1003)]
+}
+
+/// Readings are sensor * 100 + degrees, so 121 is 21 degrees from sensor 1.
+struct Sensor {}
+
+impl kvisl.Route<kvisl.Stamped<u64>> for Sensor {
+    fn key(mut _f: Self, item: kvisl.Stamped<u64>) -> u64 { item.value / 100 }
+}
+
+struct Count { n: u64 = 0 }
+
+impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Count {
+    fn add(mut f: Self, move _r: kvisl.Stamped<u64>) { f.n += 1 }
+    fn finish(mut f: Self) -> u64 {
+        let n = f.n
+        f.n = 0
+        n
+    }
+}
+
+test "many sensors in one stream" {
+    let source = readings([(0, 121), (10, 230), (30, 122), (70, 231)])
+    let minutes = kvisl.tumbling_fold_by(move source, 60, 10, Sensor {}, Count {})
+    let counts: Vec<kvisl.Keyed<u64>> = []
+    while minutes.next() is .Some(c) { counts.push(c) }
+    assert counts == [
+        kvisl.Keyed { key: 1, start: 0, value: 2, more: false },
+        kvisl.Keyed { key: 2, start: 0, value: 1, more: false },
+        kvisl.Keyed { key: 2, start: 60, value: 1, more: false },
+    ]
+}
+
+// Lesson 4
+
+test "two threads" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<u64> = kvisl.channel(2)
+        scope {
+            let producer = fork {
+                let source = Countdown { left: 5 }
+                kvisl.send_all(mut source, ch.sink())
+            }
+            let doubled = kvisl.scan(kvisl.from_channel(ch), Double {})
+            let got: Vec<u64> = []
+            while doubled.next() is .Some(x) { got.push(x) }
+            assert got == [10, 8, 6, 4, 2]
+            assert std.tasks.Task.join_ok(move producer) == .All { count: 5 }
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+test "a producer that cannot wait" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<u64> = kvisl.channel(2)
+        scope {
+            let producer = fork {
+                let source = Countdown { left: 5 }
+                kvisl.send_or_discard(mut source, ch.sink())
+            }
+            // Nobody reads until the producer is done, so only two find room.
+            let sent = std.tasks.Task.join_ok(move producer)
+            assert sent == kvisl.SentSome { count: 2, discarded: 3, unsent: .None }
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+/// A clock for tests: ten seconds pass each time it is asked.
+struct TestClock { at: u64 = 0 }
+
+impl kvisl.Clock for TestClock {
+    fn now(mut c: Self) -> u64 {
+        c.at += 10
+        c.at
+    }
+}
+
+test "a channel that goes quiet" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            let producer = fork { let _ = ch.send(kvisl.Stamped { at: 0, value: 7 }) }
+            std.tasks.Task.join_ok(move producer)
+            // Looks at the clock when nothing came for 100 microseconds.
+            let live = kvisl.from_channel_live(ch, 100_000, TestClock {})
+            let settled = kvisl.debounce_live(move live, 30)
+            // The channel is still open, and no second item came.
+            assert settled.next() == .Some(kvisl.Stamped { at: 0, value: 7 })
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+// Lesson 5
+
+/// A list of lines as a source. Some of them are bad.
+struct Lines { list: Vec<std.Result<u64, str>>, place: u64 = 0 }
+
+impl std.Iter<std.Result<u64, str>> for Lines {
+    fn next(mut l: Self) -> Option<std.Result<u64, str>> {
+        if l.place == l.list.len() { return .None }
+        let line = l.list[l.place].clone()
+        l.place += 1
+        .Some(move line)
+    }
+}
+
+test "stop at an error" {
+    let input: Vec<std.Result<u64, str>> = [.Ok(20), .Ok(21), .Err("bad line"), .Ok(22)]
+    let readings = kvisl.until_error(Lines { list: move input })
+    assert readings.next() == .Some(20)
+    assert readings.next() == .Some(21)
+    assert readings.next() == .None
+    // `.None` alone does not say why it ended. Always ask.
+    assert readings.take_error() == .Some("bad line")
+}
+
+/// Reads the same lines again after an error, but at most `tries` times.
+struct Again { list: Vec<std.Result<u64, str>>, tries: u64 }
+
+impl kvisl.Recover<str, Lines> for Again {
+    fn after(mut f: Self, _error: str, given: u64) -> Option<Lines> {
+        if f.tries == 0 { return .None }
+        f.tries -= 1
+        // Starts after what has already been given.
+        .Some(Lines { list: f.list.clone(), place: given })
+    }
+}
+
+test "try again" {
+    let first: Vec<std.Result<u64, str>> = [.Ok(20), .Err("connection lost")]
+    let second: Vec<std.Result<u64, str>> = [.Ok(20), .Ok(21), .Ok(22)]
+    let readings = kvisl.recover(Lines { list: move first }, Again { list: move second, tries: 3 })
+    assert readings.next() == .Some(20)
+    assert readings.next() == .Some(21)
+    assert readings.next() == .Some(22)
+    assert readings.next() == .None
+    assert readings.take_error() == .None
+}
+
+test "find the sensor that stopped" {
+    // Sensor 1 stops after 10. Sensor 2 goes on.
+    let source = readings([(0, 120), (5, 230), (10, 121), (30, 231), (50, 230), (75, 231)])
+    let silent = kvisl.quiet_by(move source, 60, 10, Sensor {})
+    assert silent.next() == .Some(kvisl.KeyedQuietTime { key: 1, since: 10, until: .None })
+    assert silent.next() == .None
+}

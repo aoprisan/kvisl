@@ -13,6 +13,7 @@ Pull-based streams with backpressure for Blood.
 
 - One milestone from `PLAN.md` at a time. Show the public API first, then implement, then stop for review.
 - Tests come with the code: known cases, a property over random input, and a `verify` model where the plan asks for one.
+- A new operator gets a picture in `diagram_tests.blood` and a place in `docs/operators.md`. Then run `python3 docs/build.py`. The code of the lessons is in `tutorial_tests.blood`.
 - Record each design decision in `docs/adr/NNNN-title.md`, one page at most.
 - When the compiler refuses something the design needs, reduce it to a few lines and note it under "Compiler findings" below. Do not work around it silently.
 - Commit messages say what changed and why. Never claim a test ran if it did not.

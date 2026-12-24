@@ -50,3 +50,7 @@ jobs:
       # Not only `check`: some code is refused only when it is built (compiler finding 9 in CLAUDE.md).
       - name: Test
         run: blood test ${{ matrix.flags }}
+
+      # Needs no compiler: compares the docs with the test files.
+      - name: Docs
+        run: python3 docs/build.py --check

@@ -6,10 +6,22 @@ Pull-based streams with backpressure for Blood.
 
 The name: From Icelandic kvísl, a branch or fork of a river.
 
+**[Tutorial](docs/README.md)** · **[Operators, with pictures](docs/operators.md)**
+
+To use it in your project, with Blood 0.0.22:
+
+```sh
+blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --branch=main
+```
+
+To work on kvisl itself:
+
 ```sh
 just setup   # install Blood 0.0.22
 just ci      # check and test
 ```
+
+![debounce gives the last item of a burst](docs/img/debounce.svg)
 
 ## Example
 

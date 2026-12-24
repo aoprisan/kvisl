@@ -32,5 +32,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 26. **Even times, and a producer that cannot wait.** Done. `resample` gives values on a time grid, with a live form. `send_or_discard` never waits and counts what it discards. Checked with property tests against list versions, and with threads.
 27. **Gaps next to Rx.** Done. `fold`, `combine_latest`, `recover`, and a tested way to merge producers in order of arrival. Checked with property tests against list versions, and with threads.
 28. **The two ends of a stream.** Done. `take_last`, `skip_last`, `default_if_empty`, and `take_before` and `skip_before` with live forms. Checked with property tests, and over channels.
+29. **Tutorials and a visual reference.** Done. Five lessons in `docs/tutorial` and a picture of each operator in `docs/operators.md`. The pictures are drawn from tests, and CI checks that pictures and lessons match the code.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
