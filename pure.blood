@@ -20,8 +20,8 @@ pub fn Dedup.finish<T: std.Storable>(mut _d: Dedup<T>) -> Option<T> { .None }
 
 /// `Dedup` over a source. Built by `dedup`.
 pub struct DedupSource<T, I> {
-    priv op: Dedup<T>,
-    priv source: I,
+    pub op: Dedup<T>,
+    pub source: I,
 }
 
 /// `source` without the items that equal the one just before them.
@@ -61,8 +61,8 @@ pub fn Scan.finish<B: std.Storable, F>(mut _s: Scan<F>) -> Option<B> { .None }
 
 /// `Scan` over a source. Built by `scan`.
 pub struct ScanSource<A, F, I> {
-    priv op: Scan<F>,
-    priv source: I,
+    pub op: Scan<F>,
+    pub source: I,
 }
 
 /// `f` applied to each item of `source`, in order.
@@ -100,8 +100,8 @@ pub fn Filter.finish<T: std.Storable, F>(mut _k: Filter<F>) -> Option<T> { .None
 
 /// `Filter` over a source. Built by `filter`.
 pub struct FilterSource<T, F, I> {
-    priv op: Filter<F>,
-    priv source: I,
+    pub op: Filter<F>,
+    pub source: I,
 }
 
 /// The items of `source` that `f` says yes to, in order. The others are discarded. `f` is asked
@@ -140,8 +140,8 @@ pub fn Take.is_done(t: Take) -> bool { t.left == 0 }
 
 /// `Take` over a source. Built by `take`.
 pub struct TakeSource<T, I> {
-    priv op: Take,
-    priv source: I,
+    pub op: Take,
+    pub source: I,
 }
 
 /// The first `n` items of `source`. It never asks `source` for item `n + 1`, so nothing is
@@ -230,8 +230,8 @@ pub fn Skip.finish<T: std.Storable>(mut _k: Skip) -> Option<T> { .None }
 
 /// `Skip` over a source. Built by `skip`.
 pub struct SkipSource<T, I> {
-    priv op: Skip,
-    priv source: I,
+    pub op: Skip,
+    pub source: I,
 }
 
 /// `source` without its first `n` items.
@@ -268,8 +268,8 @@ pub fn Pairwise.finish<T: std.Storable>(mut _p: Pairwise<T>) -> Option<(T, T)> {
 
 /// `Pairwise` over a source. Built by `pairwise`.
 pub struct PairwiseSource<T, I> {
-    priv op: Pairwise<T>,
-    priv source: I,
+    pub op: Pairwise<T>,
+    pub source: I,
 }
 
 /// Each item of `source` with the one before it: `a b c` gives `(a, b) (b, c)`.
@@ -310,8 +310,8 @@ pub fn Window.finish<T: std.Storable>(mut _w: Window<T>) -> Option<Vec<T>> { .No
 
 /// `Window` over a source. Built by `window`.
 pub struct WindowSource<T, I> {
-    priv op: Window<T>,
-    priv source: I,
+    pub op: Window<T>,
+    pub source: I,
 }
 
 /// Every run of `size` neighbours in `source`: size 2 over `a b c` gives `[a, b] [b, c]`.

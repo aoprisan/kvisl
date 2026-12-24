@@ -4,6 +4,8 @@
 /// Each takes a source of `Live<T>`, which says what time it is when no item comes, and gives the
 /// same as its namesake, only without waiting for the next item. The clock is read by
 /// `from_channel_live` at the edge, and never here.
+///
+/// `reorder_live` gives `Live<T>` again, so it goes before one of the others.
 namespace kvisl
 
 /// What a live source gives: an item, or only the time.
@@ -16,8 +18,8 @@ pub enum Live<T> {
 
 /// `Debounce` over a live source. Built by `debounce_live`.
 pub struct DebounceLiveSource<T, I> {
-    priv op: Debounce<T>,
-    priv source: I,
+    pub op: Debounce<T>,
+    pub source: I,
 }
 
 /// `debounce`, for a live source: an item comes out as soon as `quiet` is known to have passed.
@@ -40,8 +42,8 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Stamped<T>> for DebounceLiv
 
 /// `Sample` over a live source. Built by `sample_live`.
 pub struct SampleLiveSource<T, I> {
-    priv op: Sample<T>,
-    priv source: I,
+    pub op: Sample<T>,
+    pub source: I,
 }
 
 /// `sample`, for a live source: an item comes out as soon as its period is known to be over.
@@ -64,8 +66,8 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Stamped<T>> for SampleLiveS
 
 /// `Tumbling` over a live source. Built by `tumbling_live`.
 pub struct TumblingLiveSource<T, I> {
-    priv op: Tumbling<T>,
-    priv source: I,
+    pub op: Tumbling<T>,
+    pub source: I,
 }
 
 /// `tumbling`, for a live source: a window comes out as soon as it is known to be over.
@@ -88,8 +90,8 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Tumbled<T>> for TumblingLiv
 
 /// `TumblingFold` over a live source. Built by `tumbling_fold_live`.
 pub struct TumblingFoldLiveSource<T, F, I> {
-    priv op: TumblingFold<F>,
-    priv source: I,
+    pub op: TumblingFold<F>,
+    pub source: I,
 }
 
 /// `tumbling_fold`, for a live source: a result comes out as soon as its window is known to be over.
@@ -112,8 +114,8 @@ impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>, I: std.Iter<Live<
 
 /// `Sessions` over a live source. Built by `sessions_live`.
 pub struct SessionsLiveSource<T, I> {
-    priv op: Sessions<T>,
-    priv source: I,
+    pub op: Sessions<T>,
+    pub source: I,
 }
 
 /// `sessions`, for a live source: a session comes out as soon as it is known to be over.
@@ -131,5 +133,54 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Session<T>> for SessionsLiv
             if move out is .Some(x) { return .Some(move x) }
         }
         s.op.finish()
+    }
+}
+
+/// `reorder` over a live source. Built by `reorder_live`.
+pub struct ReorderLiveSource<T, I> {
+    priv source: I,
+    priv late: Late<T>,
+    /// Whether there is a time to pass on.
+    priv tell: bool,
+}
+
+/// `reorder`, for a live source: an item comes out as soon as `wait` is known to have passed since
+/// its time. The items, their order and the bound are those of `reorder`.
+///
+/// It passes the time on, less `wait`, so that a `_live` operator can follow it: an item up to
+/// `wait` late may still come, and must not count as late there too. An item later than that
+/// counts there as no earlier than the last time passed on.
+///
+/// Over a channel, the operator after this one must be written as a literal: see "Chains over a
+/// channel" in the README.
+pub fn reorder_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, wait: u64, max: u64) -> ReorderLiveSource<T, I> requires max > 0 {
+    ReorderLiveSource { source: move source, late: Late { wait, max }, tell: false }
+}
+
+impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Live<T>> for ReorderLiveSource<T, I> {
+    fn next(mut r: Self) -> Option<Live<T>> {
+        loop {
+            // The items first: they are earlier than the time that let them out.
+            if late_ready(r.late) {
+                let .Some(item) = move late_first(mut r.late) else { return .None }
+                return .Some(.Item { item: move item })
+            }
+            if r.tell {
+                r.tell = false
+                if r.late.latest >= r.late.wait { return .Some(.Now { at: r.late.latest - r.late.wait }) }
+            }
+            if r.late.done { return .None }
+            match move r.source.next() {
+                .None => { r.late.done = true }
+                .Some(live) => match move live {
+                    .Item { item } => { late_put(mut r.late, move item) }
+                    .Now { at } => {
+                        r.late.latest = seen(mut r.late.clock, at)
+                        r.tell = true
+                    }
+                }
+            }
+            continue()
+        }
     }
 }

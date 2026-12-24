@@ -20,7 +20,7 @@ The caller supplies the clock as a struct that implements `Clock`, because only 
 
 ## Consequences
 
-- Only one operator, the first after the channel, can use the time. `dedup` before `debounce_live` is not possible: do it on the producer's side.
+- Only one operator, the first after the channel, can use the time, except after `reorder_live` (ADR 17). `dedup` before `debounce_live` is not possible: do it on the producer's side.
 - Two time operators in a row still have the old problem at the second one.
 - The clock is read only when a wait runs out. A small `wait_ns` gives results sooner and wakes the thread more often.
 - The five sources are nearly the same code. They can become one when the compiler takes the generic trait.

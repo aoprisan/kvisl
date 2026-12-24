@@ -21,7 +21,8 @@ One item can release several, so there is no `offer` form, as for `flatten` (ADR
 
 ## Consequences
 
-- Every item is delayed by about `wait`, in the time of the items. A channel that goes quiet holds back the last ones. There is no `_live` version yet.
+- Every item is delayed by about `wait`, in the time of the items. A channel that goes quiet holds back the last ones. ADR 17 adds `reorder_live` for this.
 - The output is in time order only if no item is more than `wait` late and `max` is never reached. Nothing reports when that fails: compare the times in the output if it matters.
 - One item with a time far in the future releases everything that is held, and makes all that follow count as late.
+- Over a channel, the operator after it must be written as a literal, or `reorder` must run before the channel (ADR 17). The first version of this ADR missed that.
 - Taking an item out moves the ones behind it, so each costs up to `max` steps.

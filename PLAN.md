@@ -24,5 +24,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 18. **Route by key.** Done. `send_by` sends each item to one of several channels. A `verify` model covers it and `send_each`, with planted mistakes that it must catch.
 19. **Merge any number by time.** Done. `merge_all_by_time` gives the earliest item of all inputs. Checked against a stable sort and against `merge_by_time`.
 20. **Late items.** Done. `reorder` puts items back in time order within a wait and a bound. Checked with property tests against a sort and a list version.
+21. **Late items, live.** Done. `reorder_live` works on a quiet channel and passes the time on. Chains of operators that hold items can now be built over a channel, with literals.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.

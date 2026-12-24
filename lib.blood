@@ -31,8 +31,8 @@ pub fn Batch.finish<T: std.Storable>(mut b: Batch<T>) -> Option<Vec<T>> {
 
 /// `Batch` over a source. Built by `batch`.
 pub struct BatchSource<T, I> {
-    priv op: Batch<T>,
-    priv source: I,
+    pub op: Batch<T>,
+    pub source: I,
 }
 
 /// The items of `source` in batches of `size`, in order.
