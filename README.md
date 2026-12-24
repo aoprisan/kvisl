@@ -36,14 +36,21 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Items | `dedup`, `scan`, `filter`, `take`, `take_while`, `skip`, `pairwise`, `window`, `batch`, `flatten` |
 | Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `sessions`, over `Stamped<T>` |
 | Several inputs | `merge`, `merge_all`, `zip`, `merge_by_time`, `with_latest` |
-| Threads | `channel`, `from_channel`, `send_all`, `send_each` |
+| Live | `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `sessions_live` |
+| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_each` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `filter`, `skip`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
 - `with_latest(temperature, pressure)` gives each temperature with the pressure at that time, even if the two report at different rates.
 - `take_while` and `zip` may take one item more than they give. `take_stopper` and `take_unpaired` hand it back.
 - `tumbling` splits at fixed times. `sessions` splits where nothing happened for a while.
-- Time operators never read a clock. They answer when the next item, or the end, shows that time has passed. If a live source may go quiet, use the plain operator and call `advance(now)` when a wait runs out: `edges_tests.blood` has such a loop.
+- Time operators never read a clock. They answer when the next item, or the end, shows that time has passed. For a channel that may go quiet, start with `from_channel_live` and a `_live` operator:
+
+  ```blood
+  let settled = kvisl.dedup(kvisl.debounce_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND))
+  ```
+
+  `clock` is a struct of yours that implements `kvisl.Clock`. Outside a pipeline, call `advance(now)` on the plain operator.
 - To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.

@@ -1,6 +1,6 @@
 # 9. The caller may say what time it is
 
-Status: accepted. Extends ADR 2.
+Status: accepted. Extends ADR 2. Extended by ADR 13.
 
 ## Problem
 
@@ -21,4 +21,4 @@ Operators learn the time only from items. When a live source goes quiet, a settl
 - `now` must be in the same unit and on the same clock as `at`.
 - `advance` counts as time seen. An item that arrives with an earlier `at` is then late, and ADR 2 applies. A caller whose items take a while to arrive should pass a `now` that lags by that much.
 - If `now` never passes the next item's time, the results are the same as without it, only earlier. A property test checks this for all four.
-- It is on the plain operators only. A chain of sources has nobody to call it, so a live pipeline has to run its time operator by hand at the edge.
+- It is on the plain operators only. A chain of sources has nobody to call it, so a live pipeline has to run its time operator by hand at the edge. ADR 13 lifts this for the first operator after a channel.

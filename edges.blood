@@ -99,3 +99,40 @@ pub fn send_each<T: std.Storable + std.Portable + std.Clone, I: std.Iter<T>>(mut
     sinks.drain_with { move sink => std.sync.Sink.release(move sink) }
     SentEach { counts: move counts, unsent: move unsent }
 }
+
+/// Says what time it is, in the unit of `Stamped.at` and on the same clock. A program reads a
+/// real clock here; a test makes one up.
+pub trait Clock {
+    fn now(mut c: Self) -> u64
+}
+
+/// Reads a channel as a live source. Built by `from_channel_live`.
+pub struct ChannelLiveSource<T, C> {
+    priv channel: view std.sync.Channel<Stamped<T>>,
+    priv wait_ns: u64,
+    priv clock: C,
+}
+
+/// The items of `channel`, in the order they were sent, and the time from `clock` whenever none
+/// came for `wait_ns` nanoseconds. Follow it with a `_live` operator such as `debounce_live`, so
+/// that a channel that goes quiet does not hold back the last result.
+///
+/// It ends when the channel is closed and empty, or when the task that reads it is cancelled.
+/// While the channel is quiet it never ends and never blocks for longer than `wait_ns`. If items
+/// take a while to arrive, `clock` should lag by that much, or they count as late.
+pub fn from_channel_live<T: std.Storable + std.Portable, C: Clock + std.Storable>(channel: std.sync.Channel<Stamped<T>>, wait_ns: u64, move clock: C) -> ChannelLiveSource<T, C> from { channel, clock } requires wait_ns > 0 {
+    ChannelLiveSource { channel, wait_ns, clock: move clock }
+}
+
+impl<T: std.Storable + std.Portable, C: Clock + std.Storable> std.Iter<Live<T>> for ChannelLiveSource<T, C> {
+    fn next(mut s: Self) -> Option<Live<T>> {
+        match move s.channel.recv_timeout(s.wait_ns) {
+            .Ok(item) => .Some(.Item { item: move item }),
+            // Matched in two steps because of compiler finding 7 in CLAUDE.md.
+            .Err(why) => match why {
+                .Timeout => .Some(.Now { at: s.clock.now() }),
+                .Closed => .None,
+            },
+        }
+    }
+}
