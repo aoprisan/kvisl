@@ -1,0 +1,89 @@
+namespace kvisl.tests
+
+test "take_last and skip_last split a list near its end" {
+    assert all(kvisl.take_last(list([1, 2, 3, 4]), 2)) == [3, 4]
+    assert all(kvisl.take_last(list([1]), 2)) == [1]
+    assert all(kvisl.take_last(list([]), 2)).is_empty()
+    assert all(kvisl.skip_last(list([1, 2, 3, 4]), 2)) == [1, 2]
+    assert all(kvisl.skip_last(list([1]), 2)).is_empty()
+    assert all(kvisl.skip_last(list([1, 2]), 0)) == [1, 2]
+}
+
+test "take_last and skip_last make up the whole list, and end for good" {
+    verify.property(seed: 101, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let n = 1 + t.pick(6)
+        let place = xs.len() - std.num.min(n, xs.len())
+        let last = kvisl.take_last(ListSource.new(xs.clone()), n)
+        let got: Vec<u64> = []
+        while last.next() is .Some(x) { got.push(x) }
+        got == xs.slice(place, xs.len()) && last.next().is_none()
+            && all(kvisl.skip_last(ListSource.new(xs.clone()), n)) == xs.slice(0, place)
+    }
+}
+
+test "skip_last works for an endless source and holds n items" {
+    let s = kvisl.skip_last(Counted {}, 3)
+    for i in 0..10 { assert s.next() == .Some(i) }
+    assert s.op.held.len() == 3
+    assert s.source.at == 13
+}
+
+test "default_if_empty gives its value only for an empty source" {
+    let s = kvisl.default_if_empty(list([]), 7)
+    assert s.next() == .Some(7)
+    assert s.next().is_none()
+    assert all(kvisl.default_if_empty(list([1, 2]), 7)) == [1, 2]
+    // It looks at what reaches it, not at the first source.
+    assert all(kvisl.default_if_empty(kvisl.skip(list([1, 2]), 5), 7)) == [7]
+}
+
+test "take_before stops and skip_before starts at a time" {
+    let xs = stamps([(1, 1), (9, 2), (10, 3), (4, 4), (20, 5)])
+    let head = kvisl.take_before(ListSource.new(xs.clone()), 10)
+    assert head.next() == .Some(kvisl.Stamped { at: 1, value: 1 })
+    assert head.next() == .Some(kvisl.Stamped { at: 9, value: 2 })
+    assert head.next().is_none()
+    assert head.take_stopper() == .Some(kvisl.Stamped { at: 10, value: 3 })
+    // The late item at 4 comes after the start, so it is kept.
+    assert all(kvisl.skip_before(ListSource.new(move xs), 10)) == stamps([(10, 3), (4, 4), (20, 5)])
+}
+
+test "the parts before and from a time make up the whole list" {
+    verify.property(seed: 102, trials: 300) { mut t =>
+        let xs = timed(mut t, true)
+        let at = t.pick(150)
+        let now = effective(xs)
+        let n: u64 = 0
+        while n < xs.len() && now[n] < at { n += 1 }
+        all(kvisl.take_before(ListSource.new(xs.clone()), at)) == xs.slice(0, n)
+            && all(kvisl.skip_before(ListSource.new(xs.clone()), at)) == xs.slice(n, xs.len())
+    }
+}
+
+test "take_before_live ends a quiet channel on time" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            let producer = fork {
+                let _ = ch.send(kvisl.Stamped { at: 1, value: 1 })
+                let _ = ch.send(kvisl.Stamped { at: 2, value: 2 })
+            }
+            std.tasks.Task.join_ok(move producer)
+            // No item shows that the time has come, and the channel stays open.
+            let source = kvisl.sample_live(kvisl.take_before_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 50), 100)
+            assert all(move source) == stamps([(2, 2)])
+            assert !ch.is_closed()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+test "skip_before_live starts when the time comes, with an item or without" {
+    let live: Vec<kvisl.Live<u64>> = [
+        .Item { item: kvisl.Stamped { at: 1, value: 1 } }, .Now { at: 5 }, .Now { at: 10 },
+        .Item { item: kvisl.Stamped { at: 9, value: 2 } }, .Item { item: kvisl.Stamped { at: 12, value: 3 } },
+    ]
+    let want = live.slice(2, 5)
+    assert all(kvisl.skip_before_live(ListSource.new(move live), 10)) == want
+}

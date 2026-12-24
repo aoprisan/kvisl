@@ -33,17 +33,18 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 
 | Kind | Operators |
 |---|---|
-| Items | `dedup`, `distinct`, `scan`, `filter`, `take`, `take_while`, `skip`, `skip_while`, `until_error`, `recover`, `pairwise`, `window`, `batch`, `flatten` |
-| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
+| Items | `dedup`, `distinct`, `scan`, `filter`, `take`, `take_while`, `take_last`, `skip`, `skip_while`, `skip_last`, `default_if_empty`, `until_error`, `recover`, `pairwise`, `window`, `batch`, `flatten` |
+| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `take_before`, `skip_before`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest`, `combine_latest` |
 | One result | `fold` |
-| Live | `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
+| Live | `take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
 | Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_each`, `send_by` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `distinct`, `filter`, `skip`, `skip_while`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
 - `with_latest(temperature, pressure)` gives each temperature with the pressure at that time, even if the two report at different rates.
-- `take_while` and `zip` may take one item more than they give. `take_stopper` and `take_unpaired` hand it back.
+- `take_before` stops at a time and `skip_before` starts at one. `take_before_live` also stops a quiet channel on time. It does not close the channel: do that when you are done, or the producer may wait for room.
+- `take_while`, `take_before` and `zip` may take one item more than they give. `take_stopper` and `take_unpaired` hand it back.
 - `until_error` turns a stream of `Result`s into plain values and stops at the first error. The operators after it only see an end, so always ask `take_error` when the stream is over.
 - `tumbling_fold_by` gives one result per key and window, such as the average of each sensor per minute. `max_keys` bounds what it holds: a window with more keys gives partial results, marked `more`.
 - `hopping_fold` gives overlapping windows, such as the average of the last 5 minutes, once a minute.
@@ -92,14 +93,14 @@ This is a sketch: `edges_tests.blood` has complete versions, one of them with `s
 
 ### Chains over a channel
 
-Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `quiet_by`, `sessions`, `window`, `batch`, `distinct` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
+Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `quiet_by`, `sessions`, `window`, `batch`, `distinct`, `take_last`, `skip_last` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
 
 ```blood
 let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND, 1000)
 let windows = kvisl.TumblingLiveSource { op: kvisl.Tumbling.new<u64>(60 * SECOND, 1000), source: move ordered }
 ```
 
-Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `until_error`, `recover`, `flatten`, `reorder`, `tumbling_fold_by`, `hopping_fold`, `quiet_by` and the operators with several inputs cannot be written as literals, so for them this is the only way.
+Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `take_before`, `take_last`, `until_error`, `recover`, `flatten`, `reorder`, `tumbling_fold_by`, `hopping_fold`, `quiet_by` and the operators with several inputs cannot be written as literals, so for them this is the only way.
 
 ## Speed
 
