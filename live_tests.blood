@@ -1,0 +1,160 @@
+namespace kvisl.tests
+
+/// The items of `xs`, with times in between that never pass the next item.
+priv fn with_ticks(mut t: std.Tape, xs: [kvisl.Stamped<u64>]) -> Vec<kvisl.Live<u64>> {
+    let now = effective(xs)
+    let out: Vec<kvisl.Live<u64>> = []
+    for i in 0..xs.len() {
+        let from: u64 = if i == 0 { 0 } else { now[i - 1] }
+        for _ in 0..t.pick(3) { out.push(.Now { at: from + t.pick(now[i] - from + 1) }) }
+        out.push(.Item { item: xs[i] })
+    }
+    out
+}
+
+test "each live operator gives the same as its namesake" {
+    verify.property(seed: 41, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let len = 1 + t.pick(20)
+        let max = 1 + t.pick(5)
+        all(kvisl.debounce_live(ListSource.new(live.clone()), len)) == all(kvisl.debounce(ListSource.new(xs.clone()), len))
+            && all(kvisl.sample_live(ListSource.new(live.clone()), len)) == all(kvisl.sample(ListSource.new(xs.clone()), len))
+            && all(kvisl.tumbling_live(ListSource.new(live.clone()), len, max)) == all(kvisl.tumbling(ListSource.new(xs.clone()), len, max))
+            && all(kvisl.tumbling_fold_live(ListSource.new(live.clone()), len, Total {})) == all(kvisl.tumbling_fold(ListSource.new(xs.clone()), len, Total {}))
+            && all(kvisl.sessions_live(ListSource.new(live.clone()), len, max)) == all(kvisl.sessions(ListSource.new(xs.clone()), len, max))
+    }
+}
+
+test "the time alone brings a result out, before the next item is asked for" {
+    let live: Vec<kvisl.Live<u64>> = [
+        .Item { item: kvisl.Stamped { at: 5, value: 1 } },
+        .Now { at: 9 },
+        .Now { at: 60 },
+        .Item { item: kvisl.Stamped { at: 70, value: 2 } },
+    ]
+    let first: Option<kvisl.Stamped<u64>> = .Some(kvisl.Stamped { at: 5, value: 1 })
+
+    let a = kvisl.debounce_live(ListSource.new(live.clone()), 10)
+    assert a.next() == first
+    assert a.source.pulled == 3
+
+    let b = kvisl.sample_live(ListSource.new(live.clone()), 10)
+    assert b.next() == first
+    assert b.source.pulled == 3
+
+    let c = kvisl.tumbling_live(ListSource.new(live.clone()), 10, 9)
+    assert c.next() == .Some(kvisl.Tumbled { start: 0, items: stamps([(5, 1)]), more: false })
+    assert c.source.pulled == 3
+
+    let d = kvisl.tumbling_fold_live(ListSource.new(live.clone()), 10, Total {})
+    assert d.next() == .Some(kvisl.Stamped { at: 0, value: 1001 })
+    assert d.source.pulled == 3
+
+    let e = kvisl.sessions_live(ListSource.new(live.clone()), 10, 9)
+    assert e.next() == .Some(kvisl.Session { items: stamps([(5, 1)]), more: false })
+    assert e.source.pulled == 3
+}
+
+/// Moves on by 10 each time it is read.
+priv struct Steps { at: u64 = 0 }
+
+impl kvisl.Clock for Steps {
+    fn now(mut c: Self) -> u64 { c.at += 10; c.at }
+}
+
+test "a whole pipeline over a quiet channel gives its result" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            // Sends one item, then goes quiet and leaves the channel open.
+            let producer = fork { let _ = ch.send(kvisl.Stamped { at: 0, value: 7 }) }
+            std.tasks.Task.join_ok(move producer)
+            let settled = kvisl.dedup(kvisl.debounce_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 100))
+            assert settled.next() == .Some(kvisl.Stamped { at: 0, value: 7 })
+            assert !ch.is_closed()
+            std.sync.Channel.close(ch)
+            assert settled.next().is_none()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+/// The items without the times in between.
+priv fn only_items(xs: [kvisl.Live<u64>]) -> Vec<kvisl.Stamped<u64>> {
+    let out: Vec<kvisl.Stamped<u64>> = []
+    for x in xs { if x is .Item { item } { out.push(item) } }
+    out
+}
+
+test "reorder_live lets an item out by time alone, then passes the time on" {
+    let live: Vec<kvisl.Live<u64>> = [
+        .Now { at: 3 },
+        .Item { item: kvisl.Stamped { at: 20, value: 1 } },
+        .Item { item: kvisl.Stamped { at: 17, value: 2 } },
+        .Now { at: 23 },
+        .Now { at: 40 },
+        .Item { item: kvisl.Stamped { at: 41, value: 3 } },
+    ]
+    let s = kvisl.reorder_live(ListSource.new(move live), 5, 100)
+    // The time 3 is less than the wait, so there is nothing to say about it.
+    assert s.next() == .Some(.Item { item: kvisl.Stamped { at: 17, value: 2 } })
+    assert s.source.pulled == 4
+    assert s.next() == .Some(.Now { at: 18 })
+    assert s.source.pulled == 4
+    assert s.next() == .Some(.Item { item: kvisl.Stamped { at: 20, value: 1 } })
+    assert s.next() == .Some(.Now { at: 35 })
+    assert s.source.pulled == 5
+    assert s.next() == .Some(.Item { item: kvisl.Stamped { at: 41, value: 3 } })
+    assert s.next().is_none()
+    assert s.next().is_none()
+}
+
+test "reorder_live gives the items of reorder" {
+    verify.property(seed: 42, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let wait = t.pick(12)
+        let max = 1 + t.pick(5)
+        let got: Vec<kvisl.Live<u64>> = all(kvisl.reorder_live(ListSource.new(live.clone()), wait, max))
+        only_items(got) == all(kvisl.reorder(ListSource.new(xs.clone()), wait, max))
+    }
+}
+
+test "a live operator after reorder_live gives the same as the pair without time" {
+    verify.property(seed: 43, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let now = effective(xs)
+        // Long enough for the latest item. One that is too late may count differently.
+        let wait = t.pick(4)
+        for i in 0..xs.len() { wait = std.num.max(wait, now[i] - xs[i].at) }
+        let max = 1 + t.pick(8)
+        let len = 1 + t.pick(20)
+        all(kvisl.tumbling_live(kvisl.reorder_live(ListSource.new(live.clone()), wait, max), len, 3)) == all(kvisl.tumbling(kvisl.reorder(ListSource.new(xs.clone()), wait, max), len, 3))
+            && all(kvisl.debounce_live(kvisl.reorder_live(ListSource.new(live.clone()), wait, max), len)) == all(kvisl.debounce(kvisl.reorder(ListSource.new(xs.clone()), wait, max), len))
+            && all(kvisl.sessions_live(kvisl.reorder_live(ListSource.new(live.clone()), wait, max), len, 3)) == all(kvisl.sessions(kvisl.reorder(ListSource.new(xs.clone()), wait, max), len, 3))
+    }
+}
+
+test "late items and a quiet channel still give a full window" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            // Two items out of order, and then nothing. The channel stays open.
+            let producer = fork {
+                let _ = ch.send(kvisl.Stamped { at: 8, value: 1 })
+                let _ = ch.send(kvisl.Stamped { at: 6, value: 2 })
+            }
+            std.tasks.Task.join_ok(move producer)
+            // A literal because of compiler finding 10 in CLAUDE.md.
+            let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 5, 10)
+            let windows = kvisl.TumblingLiveSource { op: kvisl.Tumbling.new<u64>(10, 10), source: move ordered }
+            assert windows.next() == .Some(kvisl.Tumbled { start: 0, items: stamps([(6, 2), (8, 1)]), more: false })
+            assert !ch.is_closed()
+            std.sync.Channel.close(ch)
+            assert windows.next().is_none()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}

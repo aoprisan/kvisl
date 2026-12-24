@@ -33,17 +33,44 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 
 | Kind | Operators |
 |---|---|
-| Items | `dedup`, `scan`, `take`, `skip`, `pairwise`, `window`, `batch` |
-| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, over `Stamped<T>` |
-| Two inputs | `merge`, `zip`, `merge_by_time` |
-| Threads | `channel`, `from_channel`, `send_all` |
+| Items | `dedup`, `scan`, `filter`, `take`, `take_while`, `skip`, `pairwise`, `window`, `batch`, `flatten` |
+| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `sessions`, `reorder`, over `Stamped<T>` |
+| Several inputs | `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest` |
+| Live | `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `sessions_live` |
+| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_each`, `send_by` |
 
-- Every buffer has a bound that you choose. `tumbling` gives a window that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
-- `dedup`, `skip`, `throttle`, `debounce` and `sample` discard items, and say so in their docs.
-- Time operators never read a clock. They answer when the next item, or the end, shows that time has passed.
+- Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
+- `dedup`, `filter`, `skip`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
+- `with_latest(temperature, pressure)` gives each temperature with the pressure at that time, even if the two report at different rates.
+- `take_while` and `zip` may take one item more than they give. `take_stopper` and `take_unpaired` hand it back.
+- `tumbling` splits at fixed times. `sessions` splits where nothing happened for a while.
+- `reorder(source, wait, max)` puts late items back in time order. Use it before `tumbling` or `merge_by_time` if items can arrive late.
+- Time operators never read a clock. They answer when the next item, or the end, shows that time has passed. For a channel that may go quiet, start with `from_channel_live` and a `_live` operator:
+
+  ```blood
+  let settled = kvisl.dedup(kvisl.debounce_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND))
+  ```
+
+  `clock` is a struct of yours that implements `kvisl.Clock`. Outside a pipeline, call `advance(now)` on the plain operator.
+- To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
+- `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
+- `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
+- To merge several channels, start with `MergeAllByTimeSource.new()` or `MergeAllSource.new()` and `add` each `from_channel(ch)`. The list forms take only sources that borrow nothing.
+- Do not join the channels of one `send_by` again with `merge_all` or `merge_all_by_time`. The merge can wait for an empty channel while the producer waits for a full one. Use them for inputs that each have their own producer.
 
-The same operators also exist as plain values (`kvisl.Dedup.new()`, then `offer` and `finish`) for code that pushes items itself.
+The operators with one input, except `flatten`, also exist as plain values (`kvisl.Dedup.new()`, then `offer` and `finish`) for code that pushes items itself.
+
+### Chains over a channel
+
+Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `sessions`, `window`, `batch` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
+
+```blood
+let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND, 1000)
+let windows = kvisl.TumblingLiveSource { op: kvisl.Tumbling.new<u64>(60 * SECOND, 1000), source: move ordered }
+```
+
+Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `flatten`, `reorder` and the operators with several inputs cannot be written as literals, so for them this is the only way.
 
 ## Speed
 

@@ -1,5 +1,6 @@
-/// Sources made from two others: `merge`, `zip`, `merge_by_time`. Each holds at most one item per
-/// input, and never asks an input again once it has ended.
+/// Sources made from several others: `merge`, `merge_all`, `zip`, `merge_by_time`,
+/// `merge_all_by_time`, `with_latest`. Each holds a fixed number of items per input: `with_latest`
+/// two, the others at most one. None asks an input again once it has ended.
 namespace kvisl
 
 /// Two sources taken in turns. Built by `merge`.
@@ -15,7 +16,7 @@ pub struct MergeSource<A, B> {
 ///
 /// Order: one from `left`, one from `right`, and so on. When one input ends, the rest of the
 /// other follows. Items from the same input stay in order. It waits for the input whose turn it
-/// is, even if the other has an item ready.
+/// is, even if the other has an item ready. For more than two inputs, use `merge_all`.
 pub fn merge<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>>(move left: A, move right: B) -> MergeSource<A, B> {
     MergeSource { left: move left, right: move right }
 }
@@ -32,6 +33,46 @@ impl<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>> std.Iter<T> for MergeSourc
                 if move m.left.next() is .Some(item) { return .Some(move item) }
                 m.left_done = true
             }
+        }
+        .None
+    }
+}
+
+/// Any number of sources taken in turns. Built by `merge_all`.
+pub struct MergeAllSource<I> {
+    /// The inputs that have not ended, in the order given.
+    priv sources: Vec<I>,
+    /// Whose turn it is.
+    priv turn: u64,
+}
+
+/// Every item of all inputs, which must have the same type. No inputs give nothing.
+///
+/// Order: one from each input in the order given, and round again. An input that ends drops out
+/// and the others go on, still in order. Items from the same input stay in order. Every input
+/// gets the same share of turns, which nested calls of `merge` do not give. Like `merge`, it
+/// waits for the input whose turn it is, and it holds no items.
+pub fn merge_all<T: std.Storable, I: std.Iter<T>>(move sources: Vec<I>) -> MergeAllSource<I> {
+    MergeAllSource { sources: move sources, turn: 0 }
+}
+
+/// The same as `merge_all`, with no inputs yet. Use this with `add` when the inputs read from
+/// channels: Blood 0.0.22 cannot take a list of those (compiler finding 9 in `CLAUDE.md`).
+pub fn MergeAllSource.new<I>() -> MergeAllSource<I> { MergeAllSource { sources: [], turn: 0 } }
+
+/// Adds an input after the ones that are there. Add them all before the first `next`.
+pub fn MergeAllSource.add<I>(mut m: MergeAllSource<I>, move source: I) { m.sources.push(move source) }
+
+impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for MergeAllSource<I> {
+    fn next(mut m: Self) -> Option<T> {
+        while !m.sources.is_empty() {
+            if m.turn >= m.sources.len() { m.turn = 0 }
+            if move m.sources[m.turn].next() is .Some(item) {
+                m.turn += 1
+                return .Some(move item)
+            }
+            // The next input moves into this place, so the turn stays where it is.
+            let _ = try m.sources.remove(m.turn)
         }
         .None
     }
@@ -88,7 +129,7 @@ pub struct MergeByTimeSource<T, A, B> {
 /// Order: if each input is in time order, so is the output. At equal times `left` goes first.
 /// Items from the same input always stay in order, so an input that goes back in time gives an
 /// output that does too, and nothing is discarded. It needs one item from each input that has
-/// not ended before it can answer.
+/// not ended before it can answer. For more than two inputs, use `merge_all_by_time`.
 pub fn merge_by_time<T: std.Storable, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<T>>>(move left: A, move right: B) -> MergeByTimeSource<T, A, B> {
     MergeByTimeSource { left: move left, right: move right, left_done: false, right_done: false, left_head: .None, right_head: .None }
 }
@@ -111,5 +152,125 @@ impl<T: std.Storable, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<T>>> std.Iter
             },
         }
         if left_first { std.mem.take(mut m.left_head) } else { std.mem.take(mut m.right_head) }
+    }
+}
+
+/// Any number of timed sources joined by time. Built by `merge_all_by_time`.
+pub struct MergeAllByTimeSource<T, I> {
+    /// The inputs that have not ended, in the order given.
+    priv sources: Vec<I>,
+    /// The next item of each of them, once it has been asked for.
+    priv heads: Vec<Option<Stamped<T>>>,
+}
+
+/// Every item of all inputs, which must have the same type, the earliest `at` first. No inputs
+/// give nothing.
+///
+/// Order: if each input is in time order, so is the output. At equal times the input that was
+/// given first goes first. Items from the same input always stay in order, so an input that goes
+/// back in time gives an output that does too, and nothing is discarded.
+///
+/// It needs one item from every input that has not ended before it can answer, so an input that
+/// is quiet holds up the rest. Do not use it, or `merge_all`, to join the channels of one
+/// `send_by`: it can wait for an empty channel while the producer waits for room in a full one,
+/// and then neither goes on.
+///
+/// Each item costs one look at every input.
+pub fn merge_all_by_time<T: std.Storable, I: std.Iter<Stamped<T>>>(move sources: Vec<I>) -> MergeAllByTimeSource<T, I> {
+    let heads: Vec<Option<Stamped<T>>> = []
+    for _ in 0..sources.len() { heads.push(.None) }
+    MergeAllByTimeSource { sources: move sources, heads: move heads }
+}
+
+/// The same as `merge_all_by_time`, with no inputs yet. Use this with `add` when the inputs read
+/// from channels, as for `MergeAllSource.new`.
+pub fn MergeAllByTimeSource.new<T, I>() -> MergeAllByTimeSource<T, I> { MergeAllByTimeSource { sources: [], heads: [] } }
+
+/// Adds an input after the ones that are there. Add them all before the first `next`.
+pub fn MergeAllByTimeSource.add<T: std.Storable, I>(mut m: MergeAllByTimeSource<T, I>, move source: I) {
+    m.sources.push(move source)
+    m.heads.push(.None)
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for MergeAllByTimeSource<T, I> {
+    fn next(mut m: Self) -> Option<Stamped<T>> {
+        let i: u64 = 0
+        let first: u64 = 0
+        let first_at: u64 = 0
+        while i < m.sources.len() {
+            if m.heads[i].is_none() { m.heads[i] = m.sources[i].next() }
+            if m.heads[i] is .Some(head) {
+                if i == 0 || head.at < first_at {
+                    first = i
+                    first_at = head.at
+                }
+                i += 1
+            } else {
+                // The next input moves into this place, so `i` stays where it is.
+                let _ = try m.sources.remove(i)
+                let _ = try m.heads.remove(i)
+            }
+        }
+        if m.sources.is_empty() { return .None }
+        std.mem.take(mut m.heads[first])
+    }
+}
+
+/// One timed source looked up in another. Built by `with_latest`.
+pub struct WithLatestSource<U, A, B> {
+    priv left: A,
+    priv right: B,
+    priv left_clock: Watermark,
+    priv right_clock: Watermark,
+    priv left_done: bool,
+    priv right_done: bool,
+    /// The newest right item up to the time of the last left item.
+    priv latest: Option<Stamped<U>>,
+    /// The right item after that, and the time it counts as having.
+    priv ahead: Option<Stamped<U>>,
+    priv ahead_at: u64,
+}
+
+/// Each item of `left` with the newest item of `right` up to the same time. The second half is
+/// `.None` if `right` had nothing yet.
+///
+/// Order: that of `left`, with one output for each of its items. At equal times the right item
+/// counts as already there. Items of `right` may be used many times, and those that a newer one
+/// replaces before `left` gives an item are discarded.
+///
+/// It asks `left` first, then `right` until that gives a later item or ends. So it holds two
+/// right items, and waits for `right` before it answers. When `left` ends, it asks neither again.
+/// An item that goes back in time counts as having the latest time seen in its own input.
+pub fn with_latest<T: std.Storable, U: std.Storable + std.Clone, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<U>>>(move left: A, move right: B) -> WithLatestSource<U, A, B> {
+    WithLatestSource {
+        left: move left, right: move right,
+        left_clock: Watermark {}, right_clock: Watermark {},
+        left_done: false, right_done: false,
+        latest: .None, ahead: .None, ahead_at: 0,
+    }
+}
+
+impl<T: std.Storable, U: std.Storable + std.Clone, A: std.Iter<Stamped<T>>, B: std.Iter<Stamped<U>>> std.Iter<(Stamped<T>, Option<Stamped<U>>)> for WithLatestSource<U, A, B> {
+    fn next(mut s: Self) -> Option<(Stamped<T>, Option<Stamped<U>>)> {
+        if s.left_done { return .None }
+        let .Some(item) = move s.left.next() else {
+            s.left_done = true
+            return .None
+        }
+        let now = seen(mut s.left_clock, item.at)
+        loop {
+            if s.ahead.is_none() && !s.right_done {
+                s.ahead = s.right.next()
+                if s.ahead is .Some(r) { s.ahead_at = seen(mut s.right_clock, r.at) } else { s.right_done = true }
+            }
+            if s.ahead.is_none() || s.ahead_at > now { break }
+            s.latest = std.mem.take(mut s.ahead)
+            continue()
+        }
+        // Taken out and put back: the checker reads a clone made through `s` as a borrow of it.
+        let latest = std.mem.take(mut s.latest)
+        let out = latest.clone()
+        s.latest = move latest
+        .Some((move item, move out))
     }
 }

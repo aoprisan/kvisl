@@ -24,9 +24,9 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 ## Design rules
 
 - Pull only. Any buffer has a bound that the caller chose.
-- A source is a `std.Iter<T>`. An operator is a struct with `offer(item)` and `finish()`, plus a source that wraps another (`dedup(source)`), which is how operators chain. See `docs/adr/0001-composition.md`.
+- A source is a `std.Iter<T>`. An operator is a struct with `offer(item)` and `finish()`, plus a source that wraps another (`dedup(source)`), which is how operators chain. See `docs/adr/0001-composition.md`. An operator that gives several outputs for one item has only the source (`flatten`, `docs/adr/0006-flatten.md`, and `reorder`).
 - Where an operator needs a function, it takes a struct that implements `Step`, never a stored closure.
-- Operators are pure. They never read a clock: time-based ones take the time with each item, so tests need no sleeping.
+- Operators are pure. They never read a clock: time-based ones take the time with each item, so tests need no sleeping. A live source brings the time in as a value (`Live`, `docs/adr/0013-live-pipelines.md`), read from the caller's `Clock` at the edge.
 - Threads meet streams only at the edges, through a bounded `std.sync.Channel`.
 - Errors are values in the stream or a `fails` row on the edge. Never drop an item silently: if an operator can discard, its name and docs say so.
 - State the ordering guarantee of every operator that has more than one input.
@@ -41,6 +41,10 @@ Retry these on every toolchain bump.
 4. A wrapped source that borrows (such as `take(from_channel(ch), 7)`) cannot go straight into a function that takes `move source`: `cannot_mutate_immutable_borrow`. Bind it with `let` first, then pass `move`.
 5. An atomic method on a `view std.sync.Atomic<u64>` field fails with `unsupported construct: invalid_bir (rule 44)`. Passing the field to a function that takes the atomic works.
 6. `@derive` of a trait with type parameters is `not_built_yet: trait_call`, so `std.meta` cannot generate a generic pipeline.
+7. In generic code, `match move ch.recv_timeout(5) { .Ok(x) => .Some(move x), .Err(.Timeout) => .None, .Err(.Closed) => .None }` is `view_escapes` for `x`. With one `.Err(why)` arm and a second `match why` inside it, the same code checks.
+8. An explicit `from` row must also name a generic parameter that is moved into the result: `fn a<C: std.Storable>(ch: std.sync.Channel<u64>, move clock: C) -> S<C> from { ch }` is `view_escapes` until it says `from { ch, clock }`.
+9. A list of sources that borrow cannot go through a generic function. With `struct M<I> { v: Vec<I> }`, `fn many<T: std.Storable, I: std.Iter<T>>(move v: Vec<I>) -> M<I> { M { v: move v } }` checks, but a call where `I` holds a `view` is refused when it is built: `unsupported ownership: BIR ownership rule BorrowedReturn`. Starting with an empty `M` and pushing each source works, hence `MergeAllSource.new` and `add`. `blood check` does not show this, so test every operator over a channel.
+10. No function can return a value that holds a `view` and also owns heap memory, if it got that value as a parameter. With `struct In { ch: view std.sync.Channel<u64>, held: Vec<u64> }`, `fn id<I>(move x: I) -> I { x }` checks, but calling it with an `In` is refused: `view_escapes` for a nested call, `BorrowedReturn` after a `let`. A struct literal at the call site works if the inner value was bound with `let` first. That is why `op` and `source` of the operators are `pub` (`docs/adr/0017-reorder-live.md`). Test chains over a channel, not only single operators.
 
 ## Syntax that is easy to get wrong
 

@@ -1,10 +1,11 @@
 /// Where threads meet streams: a bounded `std.sync.Channel` on one side and a source on the other.
 ///
-/// The producer runs `send_all` and the consumer pulls from `from_channel`. The channel holds at
+/// The producer runs `send_all`, or `send_each` or `send_by` for several consumers, and a consumer pulls from
+/// `from_channel`. The channel holds at
 /// most its bound, and the producer holds one item more while it waits for room.
 ///
-/// To cancel from the consumer, call `Channel.close`: the producer's `send_all` then stops and
-/// says so. Items already in the channel stay there to be read.
+/// To cancel from the consumer, call `Channel.close`: the producer then stops, once no
+/// consumer is left, and says so. Items already in the channel stay there to be read.
 namespace kvisl
 
 /// A channel that holds at most `bound` items. `std.sync.Channel.new(0)` has no bound, so use
@@ -52,4 +53,126 @@ pub fn send_all<T: std.Storable + std.Portable, I: std.Iter<T>>(mut source: I, m
         }
     }
     .All { count }
+}
+
+/// How `send_each` or `send_by` ended.
+@derive(Eq, Show)
+pub struct SentEach<T> {
+    /// How many items each sink took, in the order the sinks were given.
+    pub counts: Vec<u64>,
+    /// `.None` if the source ended. Otherwise this item had been pulled from the source but
+    /// reached no one, because every channel it could go to was closed. Nothing after it was
+    /// pulled.
+    pub unsent: Option<T>,
+}
+
+/// Pulls `source` and sends a copy of each item to every sink, in the order given. The next item
+/// is not asked for until all of them have the last one, so the slowest consumer sets the pace
+/// and no consumer is more than its own channel's bound and one item behind the source.
+///
+/// A consumer that closes its channel misses the rest, and the others go on. When all have
+/// closed, this stops.
+///
+/// Each consumer must read without waiting for another one: a thread that reads one channel to
+/// its end before it starts on the next will wait forever once the next one is full.
+///
+/// It releases the sinks when it returns, so that every consumer sees the end.
+pub fn send_each<T: std.Storable + std.Portable + std.Clone, I: std.Iter<T>>(mut source: I, move sinks: Vec<std.sync.Sink<T>>) -> SentEach<T> requires sinks.len() > 0 {
+    let counts: Vec<u64> = [0 for _ in 0..sinks.len()]
+    let open: Vec<bool> = [true for _ in 0..sinks.len()]
+    let unsent: Option<T> = .None
+    while move source.next() is .Some(item) {
+        let taken = false
+        for i in 0..sinks.len() {
+            if !open[i] { continue }
+            if sinks[i].send(item.clone()).is_ok() {
+                counts[i] += 1
+                taken = true
+            } else {
+                open[i] = false
+            }
+        }
+        if !taken {
+            unsent = .Some(move item)
+            break
+        }
+    }
+    sinks.drain_with { move sink => std.sync.Sink.release(move sink) }
+    SentEach { counts: move counts, unsent: move unsent }
+}
+
+/// Gives the key of an item, for `send_by`: a sensor's number, or a hash of its name.
+pub trait Route<T> {
+    fn key(mut f: Self, item: T) -> u64
+}
+
+/// Pulls `source` and sends each item to one sink: number `key % sinks.len()`, from 0. The next
+/// item is not asked for until the last one is in its channel.
+///
+/// Items with the same key go to the same sink and stay in order. There is no order between
+/// sinks. A full channel holds up the others too, because the next item may be for them but
+/// cannot be reached.
+///
+/// If a consumer closes its channel, this stops at the first item meant for it and gives that
+/// item back: the item cannot go elsewhere without breaking the rule above.
+///
+/// Each consumer must read without waiting for another one, as for `send_each`. So do not join
+/// the channels again with `merge_all` or `merge_all_by_time`. It releases the
+/// sinks when it returns, so that every consumer sees the end.
+pub fn send_by<T: std.Storable + std.Portable, F: Route<T>, I: std.Iter<T>>(mut source: I, move sinks: Vec<std.sync.Sink<T>>, move f: F) -> SentEach<T> requires sinks.len() > 0 {
+    let counts: Vec<u64> = [0 for _ in 0..sinks.len()]
+    let unsent: Option<T> = .None
+    while move source.next() is .Some(item) {
+        let to = f.key(item) % sinks.len()
+        match move sinks[to].send(move item) {
+            .Ok(_) => { counts[to] += 1 }
+            .Err(.Closed { item }) => {
+                unsent = .Some(move item)
+                break
+            }
+            .Err(.Full { item }) => {
+                unsent = .Some(move item)
+                break
+            }
+        }
+    }
+    sinks.drain_with { move sink => std.sync.Sink.release(move sink) }
+    SentEach { counts: move counts, unsent: move unsent }
+}
+
+/// Says what time it is, in the unit of `Stamped.at` and on the same clock. A program reads a
+/// real clock here; a test makes one up.
+pub trait Clock {
+    fn now(mut c: Self) -> u64
+}
+
+/// Reads a channel as a live source. Built by `from_channel_live`.
+pub struct ChannelLiveSource<T, C> {
+    priv channel: view std.sync.Channel<Stamped<T>>,
+    priv wait_ns: u64,
+    priv clock: C,
+}
+
+/// The items of `channel`, in the order they were sent, and the time from `clock` whenever none
+/// came for `wait_ns` nanoseconds. Follow it with a `_live` operator such as `debounce_live`, so
+/// that a channel that goes quiet does not hold back the last result.
+///
+/// It ends when the channel is closed and empty, or when the task that reads it is cancelled.
+/// While the channel is quiet it never ends and never blocks for longer than `wait_ns`. If items
+/// take a while to arrive, `clock` should lag by that much, or they count as late.
+pub fn from_channel_live<T: std.Storable + std.Portable, C: Clock + std.Storable>(channel: std.sync.Channel<Stamped<T>>, wait_ns: u64, move clock: C) -> ChannelLiveSource<T, C> from { channel, clock } requires wait_ns > 0 {
+    ChannelLiveSource { channel, wait_ns, clock: move clock }
+}
+
+impl<T: std.Storable + std.Portable, C: Clock + std.Storable> std.Iter<Live<T>> for ChannelLiveSource<T, C> {
+    fn next(mut s: Self) -> Option<Live<T>> {
+        match move s.channel.recv_timeout(s.wait_ns) {
+            .Ok(item) => .Some(.Item { item: move item }),
+            // Matched in two steps because of compiler finding 7 in CLAUDE.md.
+            .Err(why) => match why {
+                .Timeout => .Some(.Now { at: s.clock.now() }),
+                .Closed => .None,
+            },
+        }
+    }
 }

@@ -125,3 +125,116 @@ test "four operators chain, and nothing is pulled before it is asked for" {
     assert chain.next() == .Some([6])
     assert chain.next().is_none()
 }
+
+/// Says yes to multiples of `of`, and counts how often it was asked.
+priv struct Multiples { of: u64, asked: u64 = 0 }
+
+impl kvisl.Keep<u64> for Multiples {
+    fn keep(mut f: Self, item: u64) -> bool { f.asked += 1; item % f.of == 0 }
+}
+
+/// Says yes to an item above every one before it.
+priv struct Records { high: u64 = 0 }
+
+impl kvisl.Keep<u64> for Records {
+    fn keep(mut f: Self, item: u64) -> bool {
+        if item <= f.high { return false }
+        f.high = item
+        true
+    }
+}
+
+priv struct LongerThan { len: u64 }
+
+impl kvisl.Keep<str> for LongerThan {
+    fn keep(mut f: Self, item: str) -> bool { item.len() > f.len }
+}
+
+test "filter keeps what matches, and may remember" {
+    assert all(kvisl.filter(list([1, 2, 3, 4]), Multiples { of: 2 })) == [2, 4]
+    assert all(kvisl.filter(list([1, 3]), Multiples { of: 2 })).is_empty()
+    assert all(kvisl.filter(list([]), Multiples { of: 2 })).is_empty()
+    assert all(kvisl.filter(list([3, 1, 4, 4, 2, 9]), Records {})) == [3, 4, 9]
+}
+
+test "filter hands on owned items" {
+    let f = kvisl.Filter.new(LongerThan { len: 2 })
+    assert f.offer("ab").is_none()
+    assert f.offer("abc") == .Some("abc")
+}
+
+test "filter asks once per item and pulls no further than the next match" {
+    let source = kvisl.filter(list([1, 3, 4, 5, 6]), Multiples { of: 2 })
+    assert source.next() == .Some(4)
+    assert source.source.pulled == 3
+    assert source.op.f.asked == 3
+}
+
+test "filter equals the list version" {
+    verify.property(seed: 17, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let of = 1 + t.pick(4)
+        all(kvisl.filter(ListSource.new(xs.clone()), Multiples { of })) == [x for x in xs if x % of == 0]
+    }
+}
+
+priv struct Below { limit: u64 }
+
+impl kvisl.Keep<u64> for Below {
+    fn keep(mut f: Self, item: u64) -> bool { item < f.limit }
+}
+
+/// Says yes to what worked.
+priv struct Worked {}
+
+impl kvisl.Keep<std.Result<u64, str>> for Worked {
+    fn keep(mut _f: Self, item: std.Result<u64, str>) -> bool { item.is_ok() }
+}
+
+test "take_while ends an endless source and gives back the item that ended it" {
+    let source = kvisl.take_while(Counted {}, Below { limit: 3 })
+    assert source.next() == .Some(0)
+    assert source.next() == .Some(1)
+    assert source.next() == .Some(2)
+    assert source.take_stopper().is_none()
+    assert source.next().is_none()
+    assert source.next().is_none()
+    assert source.source.at == 4
+    assert source.take_stopper() == .Some(3)
+    assert source.take_stopper().is_none()
+}
+
+test "take_while stops at the first error and keeps it" {
+    let lines: Vec<std.Result<u64, str>> = [.Ok(1), .Ok(2), .Err("bad line"), .Ok(4)]
+    let good = kvisl.take_while(ListSource.new(move lines), Worked {})
+    let sum: u64 = 0
+    while good.next() is .Some(r) { if r is .Ok(n) { sum += n } }
+    assert sum == 3
+    assert good.take_stopper() == .Some(.Err("bad line"))
+}
+
+test "the take_while operator discards what comes after the first no" {
+    let t = kvisl.TakeWhile.new(Below { limit: 3 })
+    assert t.offer(1u64) == .Some(1)
+    assert !t.is_done()
+    assert t.offer(5u64).is_none()
+    assert t.is_done()
+    assert t.offer(1u64).is_none()
+}
+
+test "take_while equals the list version, and loses nothing" {
+    verify.property(seed: 18, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let limit = t.pick(5)
+        let n: u64 = 0
+        while n < xs.len() && xs[n] < limit { n += 1 }
+        let source = kvisl.take_while(ListSource.new(xs.clone()), Below { limit })
+        let got: Vec<u64> = []
+        while source.next() is .Some(x) { got.push(x) }
+        let same = got == xs.slice(0, n)
+        // What was given, the stopper and what is left are the whole list again.
+        if source.take_stopper() is .Some(x) { got.push(x) }
+        for x in all(move source.source) { got.push(x) }
+        same && got == xs
+    }
+}

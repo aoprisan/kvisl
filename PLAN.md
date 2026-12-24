@@ -12,5 +12,18 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 6. **Model.** A `verify` model of producer, bounded channel and consumer: nothing lost, nothing duplicated, no deadlock when either side stops first.
 7. **Release.** README with a sensor pipeline example (dedup, one-minute average, alarm), benchmarks against a hand-written loop, tag `v0.1.0`.
 8. **Folding windows.** Done. `Fold` and `tumbling_fold`: one result per window without storing its items. Checked against `tumbling` with a property test.
+9. **Filter.** Done. `Keep` and `filter`: only the items that match, for any owned type. Checked against the list version with a property test.
+10. **Flatten.** Done. `flatten` undoes `batch`, also across a channel. Checked with a property test over random lists.
+11. **Merge any number.** Done. `merge_all` gives each input the same share of turns. Checked with a property test against a list version.
+12. **Stop on a condition.** Done. `take_while` ends at the first item that does not match and gives that item back. Checked with a property test against a list version.
+13. **Quiet live sources.** Done. `advance(now)` on the time operators that hold something back. Property tests show that it changes when results come, not which.
+14. **Split a stream.** Done. `send_each` sends every item to several channels at the pace of the slowest consumer. Threaded tests cover the bound and consumers that leave.
+15. **Look up by time.** Done. `with_latest` gives each left item with the newest right item up to its time. Checked with a property test against a list version, also when time goes back.
+16. **Sessions.** Done. `sessions` groups items until a gap. Checked with property tests against a list version and against `debounce`.
+17. **Live pipelines.** Done. `from_channel_live` and the `_live` operators, so that a quiet channel does not hold back a result inside a pipeline. A property test compares each with its namesake.
+18. **Route by key.** Done. `send_by` sends each item to one of several channels. A `verify` model covers it and `send_each`, with planted mistakes that it must catch.
+19. **Merge any number by time.** Done. `merge_all_by_time` gives the earliest item of all inputs. Checked against a stable sort and against `merge_by_time`.
+20. **Late items.** Done. `reorder` puts items back in time order within a wait and a bound. Checked with property tests against a sort and a list version.
+21. **Late items, live.** Done. `reorder_live` works on a quiet channel and passes the time on. Chains of operators that hold items can now be built over a channel, with literals.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
