@@ -1,0 +1,73 @@
+namespace kvisl.tests
+
+test "hopping_fold counts an item in every window that is open" {
+    // Windows of 10 that start every 5.
+    let xs = stamps([(3, 1), (7, 2), (12, 3), (40, 4)])
+    let got: Vec<kvisl.Stamped<u64>> = all(kvisl.hopping_fold(ListSource.new(move xs), 10, 5, Tally {}))
+    assert got == stamps([(0, 2003), (5, 2005), (10, 1003), (35, 1004), (40, 1004)])
+    let none: Vec<kvisl.Stamped<u64>> = all(kvisl.hopping_fold(ListSource.new(stamps([])), 10, 5, Tally {}))
+    assert none.is_empty()
+}
+
+test "hopping_fold equals the list version, also when the hop does not divide the width" {
+    verify.property(seed: 71, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let every = 1 + t.pick(15)
+        let width = every + t.pick(40)
+        let want: Vec<kvisl.Stamped<u64>> = []
+        let last: u64 = if xs.is_empty() { 0 } else { now[xs.len() - 1] }
+        for k in 0..=last / every {
+            let start = k * every
+            let sum: u64 = 0
+            for i in 0..xs.len() { if now[i] >= start && now[i] < start + width { sum += 1000 + xs[i].value } }
+            if sum > 0 { want.push(kvisl.Stamped { at: start, value: sum }) }
+        }
+        let got: Vec<kvisl.Stamped<u64>> = all(kvisl.hopping_fold(ListSource.new(xs.clone()), width, every, Tally {}))
+        got == want
+    }
+}
+
+test "hopping_fold with no overlap is tumbling_fold, and holds what its docs say" {
+    verify.property(seed: 72, trials: 300) { mut t =>
+        let xs = timed(mut t, true)
+        let every = 1 + t.pick(15)
+        let same: Vec<kvisl.Stamped<u64>> = all(kvisl.hopping_fold(ListSource.new(xs.clone()), every, every, Tally {}))
+        let width = every + t.pick(40)
+        let most = (width + every - 1) / every
+        let s: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(ListSource.new(xs.clone()), width, every, Tally {})
+        let bounded = true
+        // One has just come out, so what is left is less than twice the number of open windows.
+        while s.next().is_some() { if s.hops.open.len() >= 2 * most { bounded = false } }
+        bounded && same == all(kvisl.tumbling_fold(ListSource.new(xs.clone()), every, Tally {}))
+    }
+}
+
+test "hopping_fold_live gives the same as its namesake" {
+    verify.property(seed: 73, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let every = 1 + t.pick(15)
+        let width = every + t.pick(40)
+        let got: Vec<kvisl.Stamped<u64>> = all(kvisl.hopping_fold_live(ListSource.new(live.clone()), width, every, Tally {}))
+        let want: Vec<kvisl.Stamped<u64>> = all(kvisl.hopping_fold(ListSource.new(xs.clone()), width, every, Tally {}))
+        got == want
+    }
+}
+
+test "hopping_fold_live answers on a quiet channel" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            let producer = fork { let _ = ch.send(kvisl.Stamped { at: 25, value: 1 }) }
+            std.tasks.Task.join_ok(move producer)
+            let s: kvisl.HoppingFoldLiveSource<u64, u64, Tally, kvisl.ChannelLiveSource<u64, Steps>> = kvisl.hopping_fold_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 20, 10, Tally {})
+            assert s.next() == .Some(kvisl.Stamped { at: 10, value: 1001 })
+            assert s.next() == .Some(kvisl.Stamped { at: 20, value: 1001 })
+            assert !ch.is_closed()
+            std.sync.Channel.close(ch)
+            assert s.next().is_none()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}

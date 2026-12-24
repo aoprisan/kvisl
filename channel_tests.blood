@@ -331,3 +331,23 @@ test "tumbling_fold_by over a channel" {
         std.sync.Channel.release(move a)
     }
 }
+
+test "hopping_fold over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.hopping_fold(kvisl.from_channel(a), 20, 10, Tally {})
+        let got: Vec<kvisl.Stamped<u64>> = all(move source)
+        let want: Vec<kvisl.Stamped<u64>> = all(kvisl.hopping_fold(ListSource.new(at_times()), 20, 10, Tally {}))
+        assert got == want
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "quiet over a channel, with an operator after it" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.take(kvisl.quiet(kvisl.from_channel(a), 9), 1)
+        assert all(move source) == [kvisl.QuietTime { since: 4, until: .Some(13) }]
+        std.sync.Channel.release(move a)
+    }
+}
