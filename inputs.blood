@@ -1,4 +1,4 @@
-/// Sources made from several others: `merge`, `merge_all`, `zip`, `merge_by_time`,
+/// Sources made from several others: `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`,
 /// `merge_all_by_time`, `with_latest`. Each holds a fixed number of items per input: `with_latest`
 /// two, the others at most one. None asks an input again once it has ended.
 namespace kvisl
@@ -33,6 +33,37 @@ impl<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>> std.Iter<T> for MergeSourc
                 if move m.left.next() is .Some(item) { return .Some(move item) }
                 m.left_done = true
             }
+        }
+        .None
+    }
+}
+
+/// One source after another. Built by `concat`.
+pub struct ConcatSource<A, B> {
+    priv left: A,
+    priv right: B,
+    priv left_done: bool,
+    priv right_done: bool,
+}
+
+/// Every item of `left`, then every item of `right`.
+///
+/// Order: as above. `right` is not asked for anything until `left` has ended, so if `left` never
+/// ends, `right` never starts. A live `right` waits in its channel until then, and its producer
+/// waits too once that is full.
+pub fn concat<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>>(move left: A, move right: B) -> ConcatSource<A, B> {
+    ConcatSource { left: move left, right: move right, left_done: false, right_done: false }
+}
+
+impl<T: std.Storable, A: std.Iter<T>, B: std.Iter<T>> std.Iter<T> for ConcatSource<A, B> {
+    fn next(mut c: Self) -> Option<T> {
+        if !c.left_done {
+            if move c.left.next() is .Some(item) { return .Some(move item) }
+            c.left_done = true
+        }
+        if !c.right_done {
+            if move c.right.next() is .Some(item) { return .Some(move item) }
+            c.right_done = true
         }
         .None
     }

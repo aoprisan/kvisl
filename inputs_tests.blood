@@ -290,3 +290,30 @@ test "merge_all_by_time does not ask an input again once it has ended" {
         }
     }
 }
+
+test "concat gives all of the left, then all of the right" {
+    let s = kvisl.concat(list([1, 2]), list([10]))
+    assert s.next() == .Some(1)
+    assert s.next() == .Some(2)
+    assert s.right.pulled == 0
+    assert s.next() == .Some(10)
+    assert s.next().is_none()
+    // An endless left input never gets to the right one.
+    let endless = kvisl.concat(From { at: 0 }, list([7]))
+    assert all(kvisl.take(move endless, 4)) == [0, 1, 2, 3]
+}
+
+test "concat asks no input again once it has ended" {
+    for n in 0..4 {
+        for m in 0..4 {
+            let s = kvisl.concat(Strict { left: n }, Strict { left: m })
+            let got: Vec<u64> = []
+            while s.next() is .Some(x) { got.push(x) }
+            let want: Vec<u64> = []
+            for i in 0..n { want.push(n - 1 - i) }
+            for i in 0..m { want.push(m - 1 - i) }
+            assert got == want
+            assert s.next().is_none()
+        }
+    }
+}

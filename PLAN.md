@@ -25,5 +25,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 19. **Merge any number by time.** Done. `merge_all_by_time` gives the earliest item of all inputs. Checked against a stable sort and against `merge_by_time`.
 20. **Late items.** Done. `reorder` puts items back in time order within a wait and a bound. Checked with property tests against a sort and a list version.
 21. **Late items, live.** Done. `reorder_live` works on a quiet channel and passes the time on. Chains of operators that hold items can now be built over a channel, with literals.
+22. **Starts, ends and errors.** Done. `skip_while`, `concat` and `until_error`, which gives plain values and keeps the first error for the caller. Checked with property tests against list versions, and over channels.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.

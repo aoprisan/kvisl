@@ -24,7 +24,7 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 ## Design rules
 
 - Pull only. Any buffer has a bound that the caller chose.
-- A source is a `std.Iter<T>`. An operator is a struct with `offer(item)` and `finish()`, plus a source that wraps another (`dedup(source)`), which is how operators chain. See `docs/adr/0001-composition.md`. An operator that gives several outputs for one item has only the source (`flatten`, `docs/adr/0006-flatten.md`, and `reorder`).
+- A source is a `std.Iter<T>`. An operator is a struct with `offer(item)` and `finish()`, plus a source that wraps another (`dedup(source)`), which is how operators chain. See `docs/adr/0001-composition.md`. An operator that gives several outputs for one item has only the source (`flatten`, `docs/adr/0006-flatten.md`, and `reorder`), and so does `until_error`.
 - Where an operator needs a function, it takes a struct that implements `Step`, never a stored closure.
 - Operators are pure. They never read a clock: time-based ones take the time with each item, so tests need no sleeping. A live source brings the time in as a value (`Live`, `docs/adr/0013-live-pipelines.md`), read from the caller's `Clock` at the edge.
 - Threads meet streams only at the edges, through a bounded `std.sync.Channel`.

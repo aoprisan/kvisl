@@ -1,5 +1,5 @@
 /// Operators that look only at the items: `Dedup`, `Scan`, `Filter`, `Take`, `TakeWhile`,
-/// `Skip`, `Pairwise`, `Window`.
+/// `Skip`, `SkipWhile`, `Pairwise`, `Window`, and the source `until_error`.
 namespace kvisl
 
 /// Discards an item that equals the one just before it. The first of each run is kept.
@@ -325,5 +325,83 @@ impl<T: std.Storable + std.Clone, I: std.Iter<T>> std.Iter<Vec<T>> for WindowSou
             if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
         }
         .None
+    }
+}
+
+/// Discards items for as long as a `Keep` says yes, then keeps that item and all after it.
+pub struct SkipWhile<F> {
+    priv f: F,
+    priv open: bool,
+}
+
+pub fn SkipWhile.new<F>(move f: F) -> SkipWhile<F> { SkipWhile { f: move f, open: false } }
+
+/// Does not ask the `Keep` again once it has said no.
+pub fn SkipWhile.offer<T: std.Storable, F: Keep<T>>(mut k: SkipWhile<F>, move item: T) -> Option<T> {
+    if !k.open && k.f.keep(item) { return .None }
+    k.open = true
+    .Some(move item)
+}
+
+/// Always `.None`: `SkipWhile` holds nothing back.
+pub fn SkipWhile.finish<T: std.Storable, F>(mut _k: SkipWhile<F>) -> Option<T> { .None }
+
+/// `SkipWhile` over a source. Built by `skip_while`.
+pub struct SkipWhileSource<F, I> {
+    pub op: SkipWhile<F>,
+    pub source: I,
+}
+
+/// The items of `source` from the first one that `f` says no to. Those before it are discarded.
+/// With the same `f`, this gives what `take_while` leaves, and starts with its stopper.
+pub fn skip_while<T: std.Storable, F: Keep<T>, I: std.Iter<T>>(move source: I, move f: F) -> SkipWhileSource<F, I> {
+    SkipWhileSource { op: SkipWhile.new(move f), source: move source }
+}
+
+impl<T: std.Storable, F: Keep<T>, I: std.Iter<T>> std.Iter<T> for SkipWhileSource<F, I> {
+    fn next(mut s: Self) -> Option<T> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        .None
+    }
+}
+
+/// Takes `Result`s apart, up to the first error. Built by `until_error`.
+pub struct UntilErrorSource<E, I> {
+    /// Public so that a caller can take back what is left after an error.
+    pub source: I,
+    priv done: bool,
+    priv error: Option<E>,
+}
+
+/// The values of `source` before its first error. It then ends and does not ask `source` again.
+///
+/// An error looks like the end of the stream to the operators after this one, so they give what
+/// they still hold. Always ask `take_error` at the end, or an error passes for a normal end.
+/// Nothing is discarded.
+pub fn until_error<T: std.Storable, E: std.Storable, I: std.Iter<std.Result<T, E>>>(move source: I) -> UntilErrorSource<E, I> {
+    UntilErrorSource { source: move source, done: false, error: .None }
+}
+
+/// The error that ended the stream. `.None` if `source` just ended, if there has been no error
+/// yet, or if it was taken already.
+pub fn UntilErrorSource.take_error<E: std.Storable, I>(mut s: UntilErrorSource<E, I>) -> Option<E> { std.mem.take(mut s.error) }
+
+impl<T: std.Storable, E: std.Storable, I: std.Iter<std.Result<T, E>>> std.Iter<T> for UntilErrorSource<E, I> {
+    fn next(mut s: Self) -> Option<T> {
+        if s.done { return .None }
+        let .Some(result) = move s.source.next() else {
+            s.done = true
+            return .None
+        }
+        match move result {
+            .Ok(value) => .Some(move value),
+            .Err(error) => {
+                s.done = true
+                s.error = .Some(move error)
+                .None
+            }
+        }
     }
 }

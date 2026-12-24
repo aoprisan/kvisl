@@ -267,3 +267,48 @@ test "putting items in order before the channel leaves the chain after it free" 
         std.sync.Channel.release(move a)
     }
 }
+
+test "skip_while over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.skip_while(kvisl.from_channel(a), Below { limit: 3 })
+        assert all(move source) == [3, 3, 4, 8, 2]
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "concat of a list and a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let source = kvisl.concat(list([100, 101]), kvisl.from_channel(a))
+        assert all(move source) == [100, 101, 1, 1, 2, 3, 3, 4, 8, 2]
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "until_error over a channel, with operators after it" {
+    provide { std.tasks.PoolTasks } {
+        let results: Vec<std.Result<u64, u64>> = [.Ok(1), .Ok(1), .Ok(2), .Err(9), .Ok(3)]
+        let a: std.sync.Channel<std.Result<u64, u64>> = filled(results)
+        let source = kvisl.dedup(kvisl.until_error(kvisl.from_channel(a)))
+        assert source.next() == .Some(1)
+        assert source.next() == .Some(2)
+        assert source.next().is_none()
+        assert source.source.take_error() == .Some(9)
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "until_error over a channel, with a text error" {
+    provide { std.tasks.PoolTasks } {
+        let results: Vec<std.Result<u64, str>> = [.Ok(1), .Err("bad line")]
+        let a: std.sync.Channel<std.Result<u64, str>> = filled(results)
+        // The source owns text, so the next operator is a literal (compiler finding 10).
+        let good = kvisl.until_error(kvisl.from_channel(a))
+        let source = kvisl.DedupSource { op: kvisl.Dedup.new<u64>(), source: move good }
+        assert source.next() == .Some(1)
+        assert source.next().is_none()
+        assert source.source.take_error() == .Some("bad line")
+        std.sync.Channel.release(move a)
+    }
+}

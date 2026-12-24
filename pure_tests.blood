@@ -238,3 +238,68 @@ test "take_while equals the list version, and loses nothing" {
         same && got == xs
     }
 }
+
+test "skip_while keeps everything from the first no" {
+    assert all(kvisl.skip_while(list([1, 2, 5, 1, 7]), Below { limit: 3 })) == [5, 1, 7]
+    assert all(kvisl.skip_while(list([1, 2]), Below { limit: 3 })).is_empty()
+    assert all(kvisl.skip_while(list([]), Below { limit: 3 })).is_empty()
+    // The question is asked for 1 and 2 only: 1 is no multiple of 2.
+    let source = kvisl.skip_while(list([4, 1, 2, 6]), Multiples { of: 2 })
+    assert source.next() == .Some(1)
+    assert source.next() == .Some(2)
+    assert source.next() == .Some(6)
+    assert source.op.f.asked == 2
+}
+
+test "take_while, its stopper and skip_while make up the whole list" {
+    verify.property(seed: 19, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let limit = t.pick(5)
+        let n: u64 = 0
+        while n < xs.len() && xs[n] < limit { n += 1 }
+        let kept = all(kvisl.take_while(ListSource.new(xs.clone()), Below { limit }))
+        let rest = all(kvisl.skip_while(ListSource.new(xs.clone()), Below { limit }))
+        let same = rest == xs.slice(n, xs.len())
+        for x in rest { kept.push(x) }
+        same && kept == xs
+    }
+}
+
+test "until_error gives plain values, then the error" {
+    let lines: Vec<std.Result<u64, str>> = [.Ok(1), .Ok(2), .Err("bad line"), .Ok(4)]
+    let good = kvisl.until_error(ListSource.new(move lines))
+    assert good.next() == .Some(1)
+    assert good.take_error().is_none()
+    assert good.next() == .Some(2)
+    assert good.next().is_none()
+    assert good.next().is_none()
+    assert good.source.pulled == 3
+    assert good.take_error() == .Some("bad line")
+    assert good.take_error().is_none()
+    // What comes after the error is still there.
+    assert good.source.next() == .Some(.Ok(4))
+}
+
+test "an error can be read through the operators after it" {
+    let lines: Vec<std.Result<u64, str>> = [.Ok(1), .Ok(1), .Ok(2), .Err("bad line")]
+    let sums = kvisl.scan(kvisl.dedup(kvisl.until_error(ListSource.new(move lines))), Sum {})
+    assert sums.next() == .Some(1)
+    assert sums.next() == .Some(3)
+    assert sums.next().is_none()
+    assert sums.source.source.take_error() == .Some("bad line")
+}
+
+test "until_error equals the list version" {
+    verify.property(seed: 20, trials: 300) { mut t =>
+        let xs = items(mut t)
+        let results: Vec<std.Result<u64, u64>> = []
+        for x in xs { results.push(if x == 4 { .Err(x + 100) } else { .Ok(x) }) }
+        let n: u64 = 0
+        while n < xs.len() && xs[n] != 4 { n += 1 }
+        let source = kvisl.until_error(ListSource.new(move results))
+        let got: Vec<u64> = []
+        while source.next() is .Some(x) { got.push(x) }
+        let error: Option<u64> = if n < xs.len() { .Some(104) } else { .None }
+        got == xs.slice(0, n) && source.take_error() == error
+    }
+}
