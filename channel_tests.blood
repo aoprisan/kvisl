@@ -403,3 +403,33 @@ test "fold over a channel" {
         std.sync.Channel.release(move a)
     }
 }
+
+test "take_last, skip_last and default_if_empty over channels" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled(plain())
+        let last = kvisl.take_last(kvisl.from_channel(a), 3)
+        assert all(move last) == [4, 8, 2]
+        std.sync.Channel.release(move a)
+        let b: std.sync.Channel<u64> = filled(plain())
+        let first = kvisl.skip_last(kvisl.from_channel(b), 3)
+        assert all(move first) == [1, 1, 2, 3, 3]
+        std.sync.Channel.release(move b)
+        let c: std.sync.Channel<u64> = filled(plain())
+        let none = kvisl.default_if_empty(kvisl.skip(kvisl.from_channel(c), 100), 9)
+        assert all(move none) == [9]
+        std.sync.Channel.release(move c)
+    }
+}
+
+test "take_before and skip_before over channels, with an operator after them" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(1, 1), (5, 2), (20, 3)]))
+        let head = kvisl.skip(kvisl.take_before(kvisl.from_channel(a), 10), 1)
+        assert all(move head) == stamps([(5, 2)])
+        std.sync.Channel.release(move a)
+        let b: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(1, 1), (5, 2), (20, 3)]))
+        let tail = kvisl.take(kvisl.skip_before(kvisl.from_channel(b), 5), 1)
+        assert all(move tail) == stamps([(5, 2)])
+        std.sync.Channel.release(move b)
+    }
+}

@@ -1,0 +1,175 @@
+/// Operators about the two ends of a stream: `take_last`, `SkipLast`, `DefaultIfEmpty`, and
+/// `take_before` and `skip_before`, which are `take_while` and `skip_while` by time.
+namespace kvisl
+
+/// Gives the last items. Built by `take_last`.
+pub struct TakeLastSource<T, I> {
+    priv source: I,
+    priv n: u64,
+    /// While reading, the newest items, the oldest first. After that, what is still to come out,
+    /// the last one first.
+    priv held: Vec<T>,
+    priv done: bool,
+}
+
+/// The last `n` items of `source`, in their order, or all of them if there are fewer. The others
+/// are discarded.
+///
+/// The first `next` reads `source` to its end, so for an endless source it never returns. It
+/// holds at most `n` items.
+pub fn take_last<T: std.Storable, I: std.Iter<T>>(move source: I, n: u64) -> TakeLastSource<T, I> requires n > 0 {
+    TakeLastSource { source: move source, n, held: [], done: false }
+}
+
+impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for TakeLastSource<T, I> {
+    fn next(mut s: Self) -> Option<T> {
+        while !s.done {
+            if move s.source.next() is .Some(item) {
+                if s.held.len() == s.n { let _ = try s.held.remove(0) }
+                s.held.push(move item)
+            } else {
+                s.done = true
+                s.held.reverse()
+            }
+        }
+        // Taken out and put back because of compiler finding 3 in CLAUDE.md.
+        let held = std.mem.take(mut s.held)
+        let first = (try held.pop()).ok()
+        s.held = move held
+        first
+    }
+}
+
+/// Holds back the newest `n` items, and discards them at the end.
+pub struct SkipLast<T> {
+    priv n: u64,
+    /// The oldest first.
+    priv held: Vec<T>,
+}
+
+pub fn SkipLast.new<T>(n: u64) -> SkipLast<T> { SkipLast { n, held: [] } }
+
+/// Gives the item that came `n` items before this one.
+pub fn SkipLast.offer<T: std.Storable>(mut k: SkipLast<T>, move item: T) -> Option<T> {
+    // Taken out and put back because of compiler finding 3 in CLAUDE.md.
+    let held = std.mem.take(mut k.held)
+    held.push(move item)
+    let first: Option<T> = if held.len() > k.n { (try held.remove(0)).ok() } else { .None }
+    k.held = move held
+    first
+}
+
+/// Always `.None`: what is still held are the last `n` items, which are discarded.
+pub fn SkipLast.finish<T: std.Storable>(mut k: SkipLast<T>) -> Option<T> {
+    k.held.clear()
+    .None
+}
+
+/// `SkipLast` over a source. Built by `skip_last`.
+pub struct SkipLastSource<T, I> {
+    pub op: SkipLast<T>,
+    pub source: I,
+}
+
+/// `source` without its last `n` items, which are discarded. An item comes out when `n` more have
+/// come after it, so this works for an endless source too. It holds `n` items.
+pub fn skip_last<T: std.Storable, I: std.Iter<T>>(move source: I, n: u64) -> SkipLastSource<T, I> {
+    SkipLastSource { op: SkipLast.new(n), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for SkipLastSource<T, I> {
+    fn next(mut s: Self) -> Option<T> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish()
+    }
+}
+
+/// Passes every item on, and gives a value of its own at the end if there were none.
+pub struct DefaultIfEmpty<T> {
+    /// `.None` once an item has come, or the value has been given.
+    priv value: Option<T>,
+}
+
+pub fn DefaultIfEmpty.new<T: std.Storable>(move value: T) -> DefaultIfEmpty<T> { DefaultIfEmpty { value: .Some(move value) } }
+
+/// Never `.None`: every item is passed on.
+pub fn DefaultIfEmpty.offer<T: std.Storable>(mut d: DefaultIfEmpty<T>, move item: T) -> Option<T> {
+    d.value = .None
+    .Some(move item)
+}
+
+/// The value, if there were no items.
+pub fn DefaultIfEmpty.finish<T: std.Storable>(mut d: DefaultIfEmpty<T>) -> Option<T> { std.mem.take(mut d.value) }
+
+/// `DefaultIfEmpty` over a source. Built by `default_if_empty`.
+pub struct DefaultIfEmptySource<T, I> {
+    pub op: DefaultIfEmpty<T>,
+    pub source: I,
+}
+
+/// The items of `source`, or only `value` if it ends without any.
+pub fn default_if_empty<T: std.Storable, I: std.Iter<T>>(move source: I, move value: T) -> DefaultIfEmptySource<T, I> {
+    DefaultIfEmptySource { op: DefaultIfEmpty.new(move value), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for DefaultIfEmptySource<T, I> {
+    fn next(mut s: Self) -> Option<T> {
+        if move s.source.next() is .Some(item) { return s.op.offer(move item) }
+        s.op.finish()
+    }
+}
+
+/// Says yes to items that are earlier than a time. Used by `take_before` and `skip_before`.
+///
+/// `T` is there because of compiler finding 12 in CLAUDE.md.
+pub struct Before<T> {
+    pub at: u64,
+}
+
+impl<T: std.Storable> Keep<Stamped<T>> for Before<T> {
+    fn keep(mut f: Self, item: Stamped<T>) -> bool { item.at < f.at }
+}
+
+/// `Before`, for a live source. Used by `take_before_live` and `skip_before_live`.
+///
+/// It is a type of its own because of compiler finding 11 in CLAUDE.md.
+pub struct BeforeLive<T> {
+    pub at: u64,
+}
+
+impl<T: std.Storable> Keep<Live<T>> for BeforeLive<T> {
+    fn keep(mut f: Self, item: Live<T>) -> bool {
+        match item {
+            .Item { item } => item.at < f.at,
+            .Now { at } => at < f.at,
+        }
+    }
+}
+
+/// The items of `source` up to the first one that is not earlier than `at`. Then it ends.
+///
+/// This is `take_while`, so it takes one item more than it gives, and `take_stopper` hands that
+/// one back.
+pub fn take_before<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, at: u64) -> TakeWhileSource<Stamped<T>, Before<T>, I> {
+    take_while(move source, Before<T> { at })
+}
+
+/// The items of `source` from the first one that is not earlier than `at`. Those before it are
+/// discarded. An earlier item that comes late, after it, is kept.
+pub fn skip_before<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, at: u64) -> SkipWhileSource<Before<T>, I> {
+    skip_while(move source, Before<T> { at })
+}
+
+/// `take_before`, for a live source: it also ends when the time comes and no item does. The times
+/// before that are passed on, so a `_live` operator can follow.
+pub fn take_before_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, at: u64) -> TakeWhileSource<Live<T>, BeforeLive<T>, I> {
+    take_while(move source, BeforeLive<T> { at })
+}
+
+/// `skip_before`, for a live source. Times count as items do: once one is not earlier than `at`,
+/// everything after it is kept.
+pub fn skip_before_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, at: u64) -> SkipWhileSource<BeforeLive<T>, I> {
+    skip_while(move source, BeforeLive<T> { at })
+}
