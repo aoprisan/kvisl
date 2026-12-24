@@ -24,4 +24,4 @@ A caller wants to know about silence while it lasts, and also when it ended. So 
 
 - `quiet` discards the items. To use them as well, split the stream with `send_each`.
 - It reports nothing before the first item: a sensor that never sent anything looks like one that does not exist.
-- `quiet` watches the whole stream. For one sensor of many, give each its own channel. A version by key is not there yet.
+- `quiet` watches the whole stream. For one sensor of many, use `quiet_by` (ADR 21).

@@ -75,3 +75,89 @@ test "quiet_live notices that a channel has gone quiet" {
         std.sync.Channel.release(move ch)
     }
 }
+
+priv fn key_quiet(key: u64, since: u64, until: Option<u64>) -> kvisl.KeyedQuietTime { kvisl.KeyedQuietTime { key, since, until } }
+
+test "quiet_by finds the silent key although the others go on" {
+    // Key 1 stops at 2 and comes back at 40. Key 2 goes on.
+    let xs = stamps([(2, 1), (5, 2), (11, 2), (13, 2), (20, 2), (40, 1)])
+    let s = kvisl.quiet_by(ListSource.new(move xs), 10, 5, Digit {})
+    assert s.next() == .Some(key_quiet(1, 2, .None))
+    // It is known at 13, before key 1 comes back.
+    assert s.source.pulled == 4
+    assert s.next() == .Some(key_quiet(1, 2, .Some(40)))
+    assert s.next() == .Some(key_quiet(2, 20, .None))
+    assert s.next().is_none()
+    assert s.forgotten() == 0
+}
+
+test "quiet_by equals the list version" {
+    verify.property(seed: 83, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        for x in mut xs { x.value = t.pick(4) }
+        let now = effective(xs)
+        let limit = 1 + t.pick(25)
+        let want: Vec<kvisl.KeyedQuietTime> = []
+        for i in 0..xs.len() {
+            // The last item of each key before this one, the oldest first.
+            let before: Vec<u64> = []
+            for p in 0..i {
+                let later = false
+                for q in p + 1..i { if xs[q].value == xs[p].value { later = true } }
+                if !later { before.push(p) }
+            }
+            for p in before { if xs[p].value == xs[i].value && now[i] - now[p] >= limit { want.push(key_quiet(xs[i].value, now[p], .Some(now[i]))) } }
+            for p in before {
+                if xs[p].value != xs[i].value && now[i] - now[p] >= limit && now[i - 1] - now[p] < limit { want.push(key_quiet(xs[p].value, now[p], .None)) }
+            }
+        }
+        all(kvisl.quiet_by(ListSource.new(xs.clone()), limit, 4, Digit {})) == want
+    }
+}
+
+test "quiet_by keeps its bound and counts the keys it forgets" {
+    let xs = stamps([(1, 1), (2, 2), (3, 3), (4, 1), (30, 3)])
+    let s = kvisl.quiet_by(ListSource.new(move xs), 10, 2, Digit {})
+    // 3 takes the place of 1, and 1 then takes the place of 2.
+    assert s.next() == .Some(key_quiet(3, 3, .Some(30)))
+    assert s.next() == .Some(key_quiet(1, 4, .None))
+    assert s.next().is_none()
+    assert s.forgotten() == 2
+    assert s.watch.keys.len() == 2
+}
+
+test "quiet_by_live ends the same quiet times, and misses no notice" {
+    verify.property(seed: 84, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        for x in mut xs { x.value = t.pick(4) }
+        let live = with_ticks(mut t, xs)
+        let limit = 1 + t.pick(25)
+        let plain = all(kvisl.quiet_by(ListSource.new(xs.clone()), limit, 4, Digit {}))
+        let got = all(kvisl.quiet_by_live(ListSource.new(live.clone()), limit, 4, Digit {}))
+        let good = [q for q in got if q.until.is_some()] == [q for q in plain if q.until.is_some()]
+        for q in plain { if !got.contains(q) { good = false } }
+        // No quiet time is reported twice.
+        for i in 0..got.len() { for j in i + 1..got.len() { if got[i] == got[j] && got[i].until.is_none() { good = false } } }
+        good
+    }
+}
+
+test "quiet_by_live reports when every key is silent" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            let producer = fork {
+                let _ = ch.send(kvisl.Stamped { at: 0, value: 1 })
+                let _ = ch.send(kvisl.Stamped { at: 5, value: 2 })
+            }
+            std.tasks.Task.join_ok(move producer)
+            let s = kvisl.quiet_by_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 100, 5, Digit {})
+            assert s.next() == .Some(key_quiet(1, 0, .None))
+            assert s.next() == .Some(key_quiet(2, 5, .None))
+            assert !ch.is_closed()
+            std.sync.Channel.close(ch)
+            assert s.next().is_none()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}

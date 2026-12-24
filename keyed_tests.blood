@@ -148,3 +148,33 @@ test "tumbling_fold_by_live answers on a quiet channel" {
         std.sync.Channel.release(move ch)
     }
 }
+
+// The key is the last digit, but the rest of the value is what may change.
+test "changes_by keeps what differs from the last value of the same key" {
+    let xs = stamps([(1, 11), (2, 12), (3, 11), (4, 12), (5, 21), (6, 12), (7, 11)])
+    assert all(kvisl.changes_by(ListSource.new(move xs), 5, Digit {})) == stamps([(1, 11), (2, 12), (5, 21), (7, 11)])
+}
+
+test "changes_by equals the list version, and with too few keys it keeps more, not less" {
+    verify.property(seed: 65, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        for x in mut xs { x.value = 10 * t.pick(2) + t.pick(4) }
+        let want: Vec<kvisl.Stamped<u64>> = []
+        for i in 0..xs.len() {
+            let last: Option<u64> = .None
+            for p in 0..i { if xs[p].value % 10 == xs[i].value % 10 { last = .Some(xs[p].value) } }
+            if last != .Some(xs[i].value) { want.push(xs[i]) }
+        }
+        let few = kvisl.changes_by(ListSource.new(xs.clone()), 2, Digit {})
+        let more: Vec<kvisl.Stamped<u64>> = []
+        let good = true
+        while few.next() is .Some(x) {
+            more.push(x)
+            if few.op.last.len() > 2 { good = false }
+        }
+        // `want` is what is left of `more` when some items are taken out.
+        let k: u64 = 0
+        for x in more { if k < want.len() && x == want[k] { k += 1 } }
+        good && k == want.len() && all(kvisl.changes_by(ListSource.new(xs.clone()), 4, Digit {})) == want
+    }
+}

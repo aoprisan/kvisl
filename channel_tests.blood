@@ -351,3 +351,24 @@ test "quiet over a channel, with an operator after it" {
         std.sync.Channel.release(move a)
     }
 }
+
+test "changes_by over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(1, 11), (2, 12), (3, 11), (4, 22)]))
+        let source = kvisl.changes_by(kvisl.from_channel(a), 5, Digit {})
+        assert all(move source) == stamps([(1, 11), (2, 12), (4, 22)])
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "quiet_by over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(1, 1), (2, 2), (30, 2)]))
+        let source = kvisl.quiet_by(kvisl.from_channel(a), 10, 5, Digit {})
+        assert all(move source) == [
+            kvisl.KeyedQuietTime { key: 2, since: 2, until: .Some(30) },
+            kvisl.KeyedQuietTime { key: 1, since: 1, until: .None },
+        ]
+        std.sync.Channel.release(move a)
+    }
+}

@@ -34,9 +34,9 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Kind | Operators |
 |---|---|
 | Items | `dedup`, `distinct`, `scan`, `filter`, `take`, `take_while`, `skip`, `skip_while`, `until_error`, `pairwise`, `window`, `batch`, `flatten` |
-| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `quiet`, over `Stamped<T>` |
+| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `changes_by`, `quiet`, `quiet_by`, over `Stamped<T>` |
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest` |
-| Live | `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `quiet_live` |
+| Live | `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `quiet_live`, `quiet_by_live` |
 | Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_each`, `send_by` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
@@ -47,6 +47,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - `tumbling_fold_by` gives one result per key and window, such as the average of each sensor per minute. `max_keys` bounds what it holds: a window with more keys gives partial results, marked `more`.
 - `hopping_fold` gives overlapping windows, such as the average of the last 5 minutes, once a minute.
 - `quiet` reports the times when nothing came, and discards the items. `quiet_live` reports a silence while it still lasts, such as a sensor that has stopped.
+- For a stream that mixes sensors, `changes_by` keeps a reading only if its value differs from the last one of the same sensor, and `quiet_by` finds the sensors that have stopped while others go on. Both watch at most `max_keys` keys. If `quiet_by` had to forget one, `forgotten` says so.
 - `tumbling` splits at fixed times. `sessions` splits where nothing happened for a while.
 - `reorder(source, wait, max)` puts late items back in time order. Use it before `tumbling` or `merge_by_time` if items can arrive late.
 - Time operators never read a clock. They answer when the next item, or the end, shows that time has passed. For a channel that may go quiet, start with `from_channel_live` and a `_live` operator:
@@ -67,14 +68,14 @@ The operators with one input, except `flatten`, also exist as plain values (`kvi
 
 ### Chains over a channel
 
-Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `window`, `batch`, `distinct` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
+Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `quiet_by`, `sessions`, `window`, `batch`, `distinct` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
 
 ```blood
 let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND, 1000)
 let windows = kvisl.TumblingLiveSource { op: kvisl.Tumbling.new<u64>(60 * SECOND, 1000), source: move ordered }
 ```
 
-Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `until_error`, `flatten`, `reorder`, `tumbling_fold_by`, `hopping_fold` and the operators with several inputs cannot be written as literals, so for them this is the only way.
+Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `until_error`, `flatten`, `reorder`, `tumbling_fold_by`, `hopping_fold`, `quiet_by` and the operators with several inputs cannot be written as literals, so for them this is the only way.
 
 ## Speed
 
