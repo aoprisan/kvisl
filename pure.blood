@@ -1,4 +1,4 @@
-/// Operators that look only at the items: `Dedup`, `Scan`, `Filter`, `Take`, `TakeWhile`,
+/// Operators that look only at the items: `Dedup`, `Distinct`, `Scan`, `Filter`, `Take`, `TakeWhile`,
 /// `Skip`, `SkipWhile`, `Pairwise`, `Window`, and the source `until_error`.
 namespace kvisl
 
@@ -30,6 +30,49 @@ pub fn dedup<T: std.Storable + std.Eq + std.Clone, I: std.Iter<T>>(move source: 
 }
 
 impl<T: std.Storable + std.Eq + std.Clone, I: std.Iter<T>> std.Iter<T> for DedupSource<T, I> {
+    fn next(mut s: Self) -> Option<T> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        .None
+    }
+}
+
+/// Discards an item that equals one of the last `n` items it kept.
+pub struct Distinct<T> {
+    priv n: u64,
+    /// The last items kept, the oldest first.
+    priv kept: Vec<T>,
+}
+
+pub fn Distinct.new<T>(n: u64) -> Distinct<T> requires n > 0 { Distinct { n, kept: [] } }
+
+pub fn Distinct.offer<T: std.Storable + std.Eq + std.Clone>(mut d: Distinct<T>, move item: T) -> Option<T> {
+    for k in d.kept { if k == item { return .None } }
+    if d.kept.len() == d.n { let _ = try d.kept.remove(0) }
+    d.kept.push(item.clone())
+    .Some(move item)
+}
+
+/// Always `.None`: `Distinct` holds back nothing that is still to come out.
+pub fn Distinct.finish<T: std.Storable>(mut _d: Distinct<T>) -> Option<T> { .None }
+
+/// `Distinct` over a source. Built by `distinct`.
+pub struct DistinctSource<T, I> {
+    pub op: Distinct<T>,
+    pub source: I,
+}
+
+/// `source` without the items that equal one of the last `n` that came out. Use it where an item
+/// may arrive twice, but not much later. A repeat that comes after `n` other items is kept, so
+/// this does not make a stream free of repeats. With `n` = 1 it is `dedup`.
+///
+/// It remembers `n` items, and compares each new one with all of them.
+pub fn distinct<T: std.Storable + std.Eq + std.Clone, I: std.Iter<T>>(move source: I, n: u64) -> DistinctSource<T, I> requires n > 0 {
+    DistinctSource { op: Distinct.new(n), source: move source }
+}
+
+impl<T: std.Storable + std.Eq + std.Clone, I: std.Iter<T>> std.Iter<T> for DistinctSource<T, I> {
     fn next(mut s: Self) -> Option<T> {
         while move s.source.next() is .Some(item) {
             if move s.op.offer(move item) is .Some(out) { return .Some(move out) }

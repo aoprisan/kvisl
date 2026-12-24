@@ -1,0 +1,150 @@
+namespace kvisl.tests
+
+/// The key is the last digit of the value.
+priv struct Digit {}
+
+impl kvisl.Route<kvisl.Stamped<u64>> for Digit {
+    fn key(mut _f: Self, item: kvisl.Stamped<u64>) -> u64 { item.value % 10 }
+}
+
+/// Counts the items and adds up their values, so that a lost or doubled item shows.
+@derive(Copy)
+priv struct Tally { sum: u64 = 0 }
+
+impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Tally {
+    fn add(mut f: Self, move item: kvisl.Stamped<u64>) { f.sum += 1000 + item.value }
+    fn finish(mut f: Self) -> u64 { std.mem.replace(mut f.sum, 0) }
+}
+
+priv fn keyed(key: u64, start: u64, value: u64, more: bool) -> kvisl.Keyed<u64> { kvisl.Keyed { key, start, value, more } }
+
+test "tumbling_fold_by gives one result per key and window" {
+    let xs = stamps([(1, 12), (2, 21), (5, 22), (13, 31), (47, 42), (48, 41)])
+    let got: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(move xs), 10, 5, Digit {}, Tally {}))
+    assert got == [
+        keyed(2, 0, 2034, false),
+        keyed(1, 0, 1021, false),
+        keyed(1, 10, 1031, false),
+        keyed(2, 40, 1042, false),
+        keyed(1, 40, 1041, false),
+    ]
+    let none: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(stamps([])), 10, 5, Digit {}, Tally {}))
+    assert none.is_empty()
+}
+
+test "more keys than the bound give partial results" {
+    let xs = stamps([(1, 1), (2, 2), (3, 11), (4, 3), (5, 21), (12, 1)])
+    let got: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(move xs), 10, 2, Digit {}, Tally {}))
+    assert got == [
+        keyed(1, 0, 2012, true),
+        keyed(2, 0, 1002, true),
+        keyed(3, 0, 1003, false),
+        keyed(1, 0, 1021, false),
+        keyed(1, 10, 1001, false),
+    ]
+}
+
+/// What `tumbling_fold_by` should give when there is room for every key.
+priv fn by_key(xs: [kvisl.Stamped<u64>], width: u64) -> Vec<kvisl.Keyed<u64>> {
+    let now = effective(xs)
+    let out: Vec<kvisl.Keyed<u64>> = []
+    for i in 0..xs.len() {
+        let key = xs[i].value % 10
+        let start = now[i] / width * width
+        let known = false
+        for k in mut out {
+            if k.key == key && k.start == start {
+                k.value += 1000 + xs[i].value
+                known = true
+            }
+        }
+        if !known { out.push(keyed(key, start, 1000 + xs[i].value, false)) }
+    }
+    out
+}
+
+test "tumbling_fold_by equals the list version" {
+    verify.property(seed: 61, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let width = 1 + t.pick(30)
+        let got: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(xs.clone()), width, 10, Digit {}, Tally {}))
+        got == by_key(xs, width)
+    }
+}
+
+test "partial results add up, and a window never has more keys open than the bound" {
+    verify.property(seed: 62, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let width = 1 + t.pick(60)
+        let max = 1 + t.pick(4)
+        let s: kvisl.TumblingFoldBySource<u64, u64, Tally, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(ListSource.new(xs.clone()), width, max, Digit {}, Tally {})
+        let sums: Vec<kvisl.Keyed<u64>> = []
+        let good = true
+        while s.next() is .Some(part) {
+            if s.groups.open.len() > max || s.groups.ready.len() >= max { good = false }
+            let known = false
+            for k in mut sums {
+                if k.key == part.key && k.start == part.start {
+                    // Only a part marked `more` may be followed by another one.
+                    if !k.more { good = false }
+                    k.value += part.value
+                    k.more = part.more
+                    known = true
+                }
+            }
+            if !known { sums.push(part) }
+        }
+        let want = by_key(xs, width)
+        if sums.len() != want.len() { good = false }
+        for w in want {
+            let same = false
+            for k in sums { if k.key == w.key && k.start == w.start && k.value == w.value { same = true } }
+            if !same { good = false }
+        }
+        good
+    }
+}
+
+test "with one key it equals tumbling_fold" {
+    verify.property(seed: 63, trials: 300) { mut t =>
+        let xs = timed(mut t, true)
+        for x in mut xs { x.value *= 10 }
+        let width = 1 + t.pick(30)
+        let got: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(xs.clone()), width, 1, Digit {}, Tally {}))
+        let plain: Vec<kvisl.Stamped<u64>> = []
+        for k in got { plain.push(kvisl.Stamped { at: k.start, value: k.value }) }
+        plain == all(kvisl.tumbling_fold(ListSource.new(xs.clone()), width, Tally {}))
+    }
+}
+
+test "tumbling_fold_by_live gives the same as its namesake" {
+    verify.property(seed: 64, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let width = 1 + t.pick(30)
+        let max = 1 + t.pick(5)
+        let got: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by_live(ListSource.new(live.clone()), width, max, Digit {}, Tally {}))
+        let want: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(xs.clone()), width, max, Digit {}, Tally {}))
+        got == want
+    }
+}
+
+test "tumbling_fold_by_live answers on a quiet channel" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            let producer = fork {
+                let _ = ch.send(kvisl.Stamped { at: 1, value: 1 })
+                let _ = ch.send(kvisl.Stamped { at: 2, value: 2 })
+            }
+            std.tasks.Task.join_ok(move producer)
+            let s: kvisl.TumblingFoldByLiveSource<u64, u64, Tally, Digit, kvisl.ChannelLiveSource<u64, Steps>> = kvisl.tumbling_fold_by_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 50, 5, Digit {}, Tally {})
+            assert s.next() == .Some(keyed(1, 0, 1001, false))
+            assert s.next() == .Some(keyed(2, 0, 1002, false))
+            assert !ch.is_closed()
+            std.sync.Channel.close(ch)
+            assert s.next().is_none()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}

@@ -1,0 +1,143 @@
+/// Windows that are folded for each key on its own: `tumbling_fold_by` and `tumbling_fold_by_live`.
+///
+/// One item can end a window that has results for many keys, so these are only sources, as
+/// `flatten` is. See docs/adr/0019-windows-by-key.md.
+namespace kvisl
+
+/// The result of one key in one window.
+@derive(Copy, Eq, Show)
+pub struct Keyed<B> {
+    pub key: u64,
+    /// When the window starts.
+    pub start: u64,
+    pub value: B,
+    /// Whether this may be only a part: the window had more keys than the bound, and another
+    /// result for the same key and window may follow.
+    pub more: bool,
+}
+
+priv struct Group<F> { key: u64, f: F }
+
+/// What both sources hold.
+priv struct Groups<F, R> {
+    width: u64,
+    max_keys: u64,
+    route: R,
+    /// Never given an item. Each new key gets a clone.
+    blank: F,
+    clock: Watermark = Watermark {},
+    window: u64 = 0,
+    /// The keys of the open window, in the order in which they first came.
+    open: Vec<Group<F>> = [],
+    /// The keys whose results are to come out next, the last one first.
+    ready: Vec<Group<F>> = [],
+    ready_start: u64 = 0,
+    ready_more: bool = false,
+    done: bool = false,
+}
+
+/// Makes the open keys ready. Only called when none are ready.
+priv fn groups_close<F: std.Storable, R>(mut g: Groups<F, R>, more: bool) {
+    let open = std.mem.take(mut g.open)
+    open.reverse()
+    g.ready = move open
+    g.ready_start = g.window * g.width
+    g.ready_more = more
+}
+
+/// Time has moved on. Only called when no keys are ready.
+priv fn groups_at<F: std.Storable, R>(mut g: Groups<F, R>, at: u64) {
+    let window = seen(mut g.clock, at) / g.width
+    if window == g.window { return }
+    groups_close(mut g, false)
+    g.window = window
+}
+
+priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>>(mut g: Groups<F, R>, move item: Stamped<T>) {
+    groups_at(mut g, item.at)
+    let key = g.route.key(item)
+    for i in 0..g.open.len() {
+        if g.open[i].key == key {
+            g.open[i].f.add(move item)
+            return
+        }
+    }
+    // Full. If the window has just ended, `open` is empty and this does not happen.
+    if g.open.len() == g.max_keys { groups_close(mut g, true) }
+    let f = g.blank.clone()
+    f.add(move item)
+    g.open.push(Group { key, f: move f })
+}
+
+priv fn groups_next<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable, R>(mut g: Groups<F, R>) -> Option<Keyed<B>> {
+    // Taken out and put back because of compiler finding 3 in CLAUDE.md.
+    let ready = std.mem.take(mut g.ready)
+    let last = (try ready.pop()).ok()
+    g.ready = move ready
+    let .Some(group) = move last else { return .None }
+    .Some(Keyed { key: group.key, start: g.ready_start, value: group.f.finish(), more: g.ready_more })
+}
+
+/// Folds each key of each window. Built by `tumbling_fold_by`.
+pub struct TumblingFoldBySource<T, B, F, R, I> {
+    priv source: I,
+    priv groups: Groups<F, R>,
+}
+
+/// One result of `f` for each key in each window of length `width`. `route` gives the key of an
+/// item, and each key starts with a clone of `f`. A key with no items in a window gives nothing.
+///
+/// Order: window after window. In a window, the keys in the order in which they first came.
+///
+/// It holds the state of at most `max_keys` keys, and of one more while results come out. If a
+/// window has more keys, the results so far come out marked `more` and all keys start again, so
+/// a key may have several partial results in that window. Nothing is discarded. Each item is
+/// compared with every open key.
+///
+/// Time is shared by all keys: an item counts as no earlier than the latest one of any key.
+pub fn tumbling_fold_by<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldBySource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
+    TumblingFoldBySource { source: move source, groups: Groups { width, max_keys, route: move route, blank: move f } }
+}
+
+impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>> std.Iter<Keyed<B>> for TumblingFoldBySource<T, B, F, R, I> {
+    fn next(mut s: Self) -> Option<Keyed<B>> {
+        while s.groups.ready.is_empty() && !s.groups.done {
+            if move s.source.next() is .Some(item) {
+                groups_put<T, B, F, R>(mut s.groups, move item)
+            } else {
+                s.groups.done = true
+                groups_close(mut s.groups, false)
+            }
+        }
+        groups_next<T, B, F, R>(mut s.groups)
+    }
+}
+
+/// `tumbling_fold_by` over a live source. Built by `tumbling_fold_by_live`.
+pub struct TumblingFoldByLiveSource<T, B, F, R, I> {
+    priv source: I,
+    priv groups: Groups<F, R>,
+}
+
+/// `tumbling_fold_by`, for a live source: the results of a window come out as soon as it is known
+/// to be over.
+pub fn tumbling_fold_by_live<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Live<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldByLiveSource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
+    TumblingFoldByLiveSource { source: move source, groups: Groups { width, max_keys, route: move route, blank: move f } }
+}
+
+impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Live<T>>> std.Iter<Keyed<B>> for TumblingFoldByLiveSource<T, B, F, R, I> {
+    fn next(mut s: Self) -> Option<Keyed<B>> {
+        while s.groups.ready.is_empty() && !s.groups.done {
+            if move s.source.next() is .Some(live) {
+                match move live {
+                    .Item { item } => { groups_put<T, B, F, R>(mut s.groups, move item) }
+                    .Now { at } => { groups_at(mut s.groups, at) }
+                }
+            } else {
+                s.groups.done = true
+                groups_close(mut s.groups, false)
+            }
+        }
+        groups_next<T, B, F, R>(mut s.groups)
+    }
+}
