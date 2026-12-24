@@ -160,6 +160,37 @@ test "an unsent text item comes back whole" {
     }
 }
 
+test "a quiet channel does not hold back the last result" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        scope {
+            // Sends two items, then goes quiet and leaves the channel open.
+            let producer = fork {
+                let _ = ch.send(kvisl.Stamped { at: 0, value: 1 })
+                let _ = ch.send(kvisl.Stamped { at: 5, value: 2 })
+            }
+            let op: kvisl.Debounce<u64> = kvisl.Debounce.new(100)
+            // A real program reads its clock here. The test counts waits instead.
+            let now: u64 = 0
+            let settled: Option<kvisl.Stamped<u64>> = .None
+            while settled.is_none() {
+                match ch.recv_timeout(1_000_000) {
+                    .Ok(item) => { settled = op.offer(item) }
+                    .Err(.Timeout) => {
+                        now += 10
+                        settled = op.advance(now)
+                    }
+                    .Err(.Closed) => { settled = op.finish() }
+                }
+            }
+            std.tasks.Task.join_ok(move producer)
+            assert !ch.is_closed()
+            assert settled.is_some()
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
 test "time operators carry text" {
     let kept = all(kvisl.throttle(kvisl.take(Words {}, 5), 2))
     assert [w.value.clone() for w in kept] == ["word 0", "word 2", "word 4"]

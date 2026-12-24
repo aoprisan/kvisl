@@ -41,7 +41,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - Every buffer has a bound that you choose. `tumbling` gives a window that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `filter`, `skip`, `throttle`, `debounce` and `sample` discard items, and say so in their docs.
 - `take_while` and `zip` may take one item more than they give. `take_stopper` and `take_unpaired` hand it back.
-- Time operators never read a clock. They answer when the next item, or the end, shows that time has passed.
+- Time operators never read a clock. They answer when the next item, or the end, shows that time has passed. If a live source may go quiet, use the plain operator and call `advance(now)` when a wait runs out: `edges_tests.blood` has such a loop.
 - To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
 

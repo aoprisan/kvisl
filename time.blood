@@ -2,7 +2,8 @@
 /// `TumblingFold`.
 ///
 /// None of them reads a clock. Time moves only when an item arrives, so an operator that is
-/// waiting for time to pass answers when the next item shows that it has, or at `finish`.
+/// waiting for time to pass answers when the next item shows that it has, or at `finish`. A
+/// caller with a live source that may go quiet can also say what time it is, with `advance`.
 ///
 /// When time goes backwards, an operator treats the late item as if it came at the latest time
 /// seen so far. The item keeps its own `at`, and is never discarded for being late. See
@@ -89,6 +90,14 @@ pub fn Debounce.offer<T: std.Storable>(mut d: Debounce<T>, move item: Stamped<T>
     if settled { move before } else { .None }
 }
 
+/// Says that it is now `now`, with no new item. Gives the item held, if that makes it quiet for
+/// long enough. Later items count as no earlier than `now`.
+pub fn Debounce.advance<T: std.Storable>(mut d: Debounce<T>, now: u64) -> Option<Stamped<T>> {
+    let now = d.clock.advance(now)
+    if now - d.since < d.quiet { return .None }
+    std.mem.take(mut d.held)
+}
+
 /// The last item: the end of the input counts as quiet.
 pub fn Debounce.finish<T: std.Storable>(mut d: Debounce<T>) -> Option<Stamped<T>> { std.mem.take(mut d.held) }
 
@@ -133,6 +142,15 @@ pub fn Sample.offer<T: std.Storable>(mut s: Sample<T>, move item: Stamped<T>) ->
     s.period = period
     let before = std.mem.replace(mut s.held, .Some(move item))
     if moved { move before } else { .None }
+}
+
+/// Says that it is now `now`, with no new item. Gives the item held, if its period is over.
+/// Later items count as no earlier than `now`.
+pub fn Sample.advance<T: std.Storable>(mut s: Sample<T>, now: u64) -> Option<Stamped<T>> {
+    let period = s.clock.advance(now) / s.every
+    if period == s.period { return .None }
+    s.period = period
+    std.mem.take(mut s.held)
 }
 
 /// The last item of the last period.
@@ -200,6 +218,17 @@ pub fn Tumbling.offer<T: std.Storable>(mut t: Tumbling<T>, move item: Stamped<T>
     .Some(Tumbled { start, items: move items, more: same })
 }
 
+/// Says that it is now `now`, with no new item. Gives what is held, if its window is over. Later
+/// items count as no earlier than `now`.
+pub fn Tumbling.advance<T: std.Storable>(mut t: Tumbling<T>, now: u64) -> Option<Tumbled<T>> {
+    let window = t.clock.advance(now) / t.width
+    if window == t.window { return .None }
+    let start = t.window * t.width
+    t.window = window
+    if t.held.is_empty() { return .None }
+    .Some(Tumbled { start, items: std.mem.take(mut t.held), more: false })
+}
+
 /// The last window, even though its time may not be over.
 pub fn Tumbling.finish<T: std.Storable>(mut t: Tumbling<T>) -> Option<Tumbled<T>> {
     if t.held.is_empty() { return .None }
@@ -259,6 +288,18 @@ pub fn TumblingFold.offer<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, 
     t.open = true
     t.f.add(move item)
     move out
+}
+
+/// Says that it is now `now`, with no new item. Gives the result of the open window, if it is
+/// over. Later items count as no earlier than `now`.
+pub fn TumblingFold.advance<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>>(mut t: TumblingFold<F>, now: u64) -> Option<Stamped<B>> {
+    let window = t.clock.advance(now) / t.width
+    if window == t.window { return .None }
+    let at = t.window * t.width
+    t.window = window
+    if !t.open { return .None }
+    t.open = false
+    .Some(Stamped { at, value: t.f.finish() })
 }
 
 /// The result of the last window, even though its time may not be over.

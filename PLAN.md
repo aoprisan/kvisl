@@ -16,5 +16,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 10. **Flatten.** Done. `flatten` undoes `batch`, also across a channel. Checked with a property test over random lists.
 11. **Merge any number.** Done. `merge_all` gives each input the same share of turns. Checked with a property test against a list version.
 12. **Stop on a condition.** Done. `take_while` ends at the first item that does not match and gives that item back. Checked with a property test against a list version.
+13. **Quiet live sources.** Done. `advance(now)` on the time operators that hold something back. Property tests show that it changes when results come, not which.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.

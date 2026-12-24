@@ -153,3 +153,71 @@ test "tumbling_fold equals folding what tumbling stores" {
         all(kvisl.tumbling_fold(ListSource.new(xs.clone()), width, Total {})) == want
     }
 }
+
+test "advance gives a result as soon as its time is over" {
+    let d: kvisl.Debounce<u64> = kvisl.Debounce.new(10)
+    assert d.advance(3).is_none()
+    assert d.offer(kvisl.Stamped { at: 5, value: 1 }).is_none()
+    assert d.advance(14).is_none()
+    assert d.advance(15) == .Some(kvisl.Stamped { at: 5, value: 1 })
+    assert d.advance(99).is_none()
+    assert d.finish().is_none()
+
+    let s: kvisl.Sample<u64> = kvisl.Sample.new(10)
+    assert s.offer(kvisl.Stamped { at: 5, value: 1 }).is_none()
+    assert s.advance(9).is_none()
+    assert s.advance(10) == .Some(kvisl.Stamped { at: 5, value: 1 })
+    assert s.finish().is_none()
+
+    let t: kvisl.Tumbling<u64> = kvisl.Tumbling.new(10, 5)
+    assert t.offer(kvisl.Stamped { at: 15, value: 1 }).is_none()
+    assert t.advance(19).is_none()
+    assert t.advance(40) == .Some(kvisl.Tumbled { start: 10, items: stamps([(15, 1)]), more: false })
+    assert t.advance(50).is_none()
+    // The time was said to be 50, so an item from 15 now counts in that window.
+    assert t.offer(kvisl.Stamped { at: 15, value: 2 }).is_none()
+    assert t.finish() == .Some(kvisl.Tumbled { start: 50, items: stamps([(15, 2)]), more: false })
+}
+
+/// Adds what is there to the end.
+priv fn put<T: std.Storable>(mut out: Vec<T>, move x: Option<T>) { if move x is .Some(v) { out.push(move v) } }
+
+/// Runs `xs` through all four operators, and between items says any time up to the next one.
+test "advance changes when results come, not which" {
+    verify.property(seed: 26, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let len = 1 + t.pick(20)
+        let max = 1 + t.pick(5)
+        let debounce: kvisl.Debounce<u64> = kvisl.Debounce.new(len)
+        let sample: kvisl.Sample<u64> = kvisl.Sample.new(len)
+        let tumbling: kvisl.Tumbling<u64> = kvisl.Tumbling.new(len, max)
+        let fold = kvisl.TumblingFold.new(len, Total {})
+        let debounced: Vec<kvisl.Stamped<u64>> = []
+        let sampled: Vec<kvisl.Stamped<u64>> = []
+        let tumbled: Vec<kvisl.Tumbled<u64>> = []
+        let folded: Vec<kvisl.Stamped<u64>> = []
+        for i in 0..xs.len() {
+            let from: u64 = if i == 0 { 0 } else { now[i - 1] }
+            for _ in 0..t.pick(3) {
+                let tick = from + t.pick(now[i] - from + 1)
+                put(mut debounced, debounce.advance(tick))
+                put(mut sampled, sample.advance(tick))
+                put(mut tumbled, tumbling.advance(tick))
+                put(mut folded, fold.advance<u64, u64, Total>(tick))
+            }
+            put(mut debounced, debounce.offer(xs[i]))
+            put(mut sampled, sample.offer(xs[i]))
+            put(mut tumbled, tumbling.offer(xs[i]))
+            put(mut folded, fold.offer(xs[i]))
+        }
+        put(mut debounced, debounce.finish())
+        put(mut sampled, sample.finish())
+        put(mut tumbled, tumbling.finish())
+        put(mut folded, fold.finish<u64, u64, Total>())
+        debounced == all(kvisl.debounce(ListSource.new(xs.clone()), len))
+            && sampled == all(kvisl.sample(ListSource.new(xs.clone()), len))
+            && tumbled == all(kvisl.tumbling(ListSource.new(xs.clone()), len, max))
+            && folded == all(kvisl.tumbling_fold(ListSource.new(xs.clone()), len, Total {}))
+    }
+}
