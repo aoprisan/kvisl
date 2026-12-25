@@ -1,5 +1,6 @@
 /// Every operator over a channel. `blood check` accepts some generic code that cannot be built for a
-/// source that borrows (compiler finding 9 in CLAUDE.md), and only a test over a channel shows it.
+/// source that borrows (compiler finding 9 in CLAUDE.md), and only a test over a channel shows it. Chains are in
+/// `chain_tests.blood`.
 /// `merge_all`, `merge_all_by_time`, `take`, `flatten` and `debounce_live` have theirs elsewhere.
 namespace kvisl.tests
 
@@ -234,8 +235,8 @@ test "reorder over a channel" {
     }
 }
 
-// `reorder` and `tumbling` hold items in a list, so a function cannot wrap them over a channel, but
-// a literal can (compiler finding 10 in CLAUDE.md).
+// `op` and `source` are public, so a source can also be written as a literal. Before Blood 0.0.23 that
+// was the only way for operators that hold items.
 
 test "a chain of operators that hold items, over a channel" {
     provide { std.tasks.PoolTasks } {
@@ -303,7 +304,7 @@ test "until_error over a channel, with a text error" {
     provide { std.tasks.PoolTasks } {
         let results: Vec<std.Result<u64, str>> = [.Ok(1), .Err("bad line")]
         let a: std.sync.Channel<std.Result<u64, str>> = filled(results)
-        // The source owns text, so the next operator is a literal (compiler finding 10).
+        // As a literal, which was the only way before Blood 0.0.23.
         let good = kvisl.until_error(kvisl.from_channel(a))
         let source = kvisl.DedupSource { op: kvisl.Dedup.new<u64>(), source: move good }
         assert source.next() == .Some(1)

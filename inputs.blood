@@ -87,8 +87,7 @@ pub fn merge_all<T: std.Storable, I: std.Iter<T>>(move sources: Vec<I>) -> Merge
     MergeAllSource { sources: move sources, turn: 0 }
 }
 
-/// The same as `merge_all`, with no inputs yet. Use this with `add` when the inputs read from
-/// channels: Blood 0.0.22 cannot take a list of those (compiler finding 9 in `CLAUDE.md`).
+/// The same as `merge_all`, with no inputs yet. Use this with `add` when they come one by one.
 pub fn MergeAllSource.new<I>() -> MergeAllSource<I> { MergeAllSource { sources: [], turn: 0 } }
 
 /// Adds an input after the ones that are there. Add them all before the first `next`.

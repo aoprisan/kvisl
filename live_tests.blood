@@ -147,7 +147,7 @@ test "late items and a quiet channel still give a full window" {
                 let _ = ch.send(kvisl.Stamped { at: 6, value: 2 })
             }
             std.tasks.Task.join_ok(move producer)
-            // A literal because of compiler finding 10 in CLAUDE.md.
+            // As a literal, which was the only way before Blood 0.0.23.
             let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000, Steps {}), 5, 10)
             let windows = kvisl.TumblingLiveSource { op: kvisl.Tumbling.new<u64>(10, 10), source: move ordered }
             assert windows.next() == .Some(kvisl.Tumbled { start: 0, items: stamps([(6, 2), (8, 1)]), more: false })

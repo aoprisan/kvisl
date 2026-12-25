@@ -60,7 +60,7 @@ priv fn groups_at<F: std.Storable, R>(mut g: Groups<F, R>, at: u64) {
 /// Up to this many keys it is faster to look at each than to look one up.
 priv const FEW: u64 = 16
 
-priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>>(mut g: Groups<F, R>, move item: Stamped<T>) {
+priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable>(mut g: Groups<F, R>, move item: Stamped<T>) {
     groups_at(mut g, item.at)
     let key = g.route.key(item)
     let n = g.open.len()
@@ -116,11 +116,11 @@ pub struct TumblingFoldBySource<T, B, F, R, I> {
 /// a key may have several partial results in that window. Nothing is discarded.
 ///
 /// Time is shared by all keys: an item counts as no earlier than the latest one of any key.
-pub fn tumbling_fold_by<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldBySource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
+pub fn tumbling_fold_by<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Stamped<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldBySource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
     TumblingFoldBySource { source: move source, groups: Groups { width, max_keys, route: move route, blank: move f, places: Map.new() } }
 }
 
-impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>> std.Iter<Keyed<B>> for TumblingFoldBySource<T, B, F, R, I> {
+impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Keyed<B>> for TumblingFoldBySource<T, B, F, R, I> {
     fn next(mut s: Self) -> Option<Keyed<B>> {
         while s.groups.ready.is_empty() && !s.groups.done {
             if move s.source.next() is .Some(item) {
@@ -142,11 +142,11 @@ pub struct TumblingFoldByLiveSource<T, B, F, R, I> {
 
 /// `tumbling_fold_by`, for a live source: the results of a window come out as soon as it is known
 /// to be over.
-pub fn tumbling_fold_by_live<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Live<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldByLiveSource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
+pub fn tumbling_fold_by_live<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Live<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldByLiveSource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
     TumblingFoldByLiveSource { source: move source, groups: Groups { width, max_keys, route: move route, blank: move f, places: Map.new() } }
 }
 
-impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Live<T>>> std.Iter<Keyed<B>> for TumblingFoldByLiveSource<T, B, F, R, I> {
+impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Live<T>>> std.Iter<Keyed<B>> for TumblingFoldByLiveSource<T, B, F, R, I> {
     fn next(mut s: Self) -> Option<Keyed<B>> {
         while s.groups.ready.is_empty() && !s.groups.done {
             if move s.source.next() is .Some(live) {
@@ -232,7 +232,7 @@ pub fn ScanBy.new<F, R>(max_keys: u64, move route: R, move f: F) -> ScanBy<F, R>
 }
 
 /// Never `.None`: every item gives an output.
-pub fn ScanBy.offer<A: std.Storable, B: std.Storable, F: Step<A, B> + std.Storable + std.Clone, R: Route<A>>(mut s: ScanBy<F, R>, move item: A) -> Option<B> {
+pub fn ScanBy.offer<A: std.Storable, B: std.Storable, F: Step<A, B> + std.Storable + std.Clone, R: Route<A> + std.Storable>(mut s: ScanBy<F, R>, move item: A) -> Option<B> {
     let key = s.route.key(item)
     let at = match recent_see(mut s.keys, key) {
         .Known { at } => at,
@@ -261,11 +261,11 @@ pub struct ScanBySource<A, F, R, I> {
 /// It holds the `f` of at most `max_keys` keys. When another one comes, it forgets the key that has
 /// been silent for longest, which starts afresh if it comes again. `op.forgotten()` says how often
 /// that happened.
-pub fn scan_by<A: std.Storable, F: std.Storable + std.Clone, R: Route<A>, I: std.Iter<A>>(move source: I, max_keys: u64, move route: R, move f: F) -> ScanBySource<A, F, R, I> requires max_keys > 0 {
+pub fn scan_by<A: std.Storable, F: std.Storable + std.Clone, R: Route<A> + std.Storable, I: std.Iter<A>>(move source: I, max_keys: u64, move route: R, move f: F) -> ScanBySource<A, F, R, I> requires max_keys > 0 {
     ScanBySource { op: ScanBy.new(max_keys, move route, move f), source: move source }
 }
 
-impl<A: std.Storable, B: std.Storable, F: Step<A, B> + std.Storable + std.Clone, R: Route<A>, I: std.Iter<A>> std.Iter<B> for ScanBySource<A, F, R, I> {
+impl<A: std.Storable, B: std.Storable, F: Step<A, B> + std.Storable + std.Clone, R: Route<A> + std.Storable, I: std.Iter<A>> std.Iter<B> for ScanBySource<A, F, R, I> {
     fn next(mut s: Self) -> Option<B> {
         let .Some(item) = move s.source.next() else { return .None }
         s.op.offer(move item)

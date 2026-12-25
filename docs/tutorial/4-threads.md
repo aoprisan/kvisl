@@ -160,6 +160,6 @@ A channel closes when its last sender is gone. With several producers, keep a se
 
 ## One limit to know
 
-Blood 0.0.22 refuses some chains that start at a channel: an operator that holds a list, such as `tumbling`, cannot go straight into another function. The [README](../../README.md#chains-over-a-channel) has the way around it. If you see `view_escapes` or `BorrowedReturn`, this is why.
+A chain that starts at a channel needs a `let` for each step, because Blood cannot follow what is borrowed through nested calls. If you see `view_escapes`, this is why. The [README](../../README.md#chains-over-a-channel) has an example.
 
 Next: [When things go wrong](5-errors-and-silence.md)

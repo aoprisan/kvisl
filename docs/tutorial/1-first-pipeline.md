@@ -4,7 +4,7 @@ You will make a source, put operators after it, and see what "pull" means.
 
 ## Set up
 
-kvisl needs Blood 0.0.22. Make a project and add kvisl to it:
+kvisl needs Blood 0.0.23. Make a project and add kvisl to it:
 
 ```sh
 blood new demo
@@ -79,7 +79,7 @@ This is what "pull" means. The consumer sets the pace, so a slow consumer never 
 
 ## Your own functions
 
-`scan` changes each item and `filter` picks some. In other libraries you would give them a closure. Blood 0.0.22 cannot store one, so you write a small struct:
+`scan` changes each item and `filter` picks some. In other libraries you would give them a closure. Blood 0.0.23 cannot store one, so you write a small struct:
 
 ```blood
 struct Double {}
