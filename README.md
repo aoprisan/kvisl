@@ -50,7 +50,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest`, `combine_latest` |
 | One result | `fold` |
 | Live | `take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
-| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_each`, `send_by` |
+| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_latest`, `send_each`, `send_by` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `distinct`, `filter`, `skip`, `skip_while`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
@@ -77,6 +77,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
 - `send_or_discard` never waits for the consumer. If the channel is full it discards the item and counts it. Use it for a sensor that cannot be held back.
+- `send_latest` never waits either, but discards the oldest item in the channel instead. With a bound of 1 the consumer always gets the newest reading.
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
 - `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
 - To merge several channels, start with `MergeAllByTimeSource.new()` or `MergeAllSource.new()` and `add` each `from_channel(ch)`. The list forms take only sources that borrow nothing.

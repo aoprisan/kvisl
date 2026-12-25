@@ -75,6 +75,8 @@ test "a producer that cannot wait" {
 }
 ```
 
+The consumer gets the two oldest items here. If it needs the newest ones, use `send_latest(mut source, ch)`: it makes room by throwing away the oldest item in the channel.
+
 ## A channel that goes quiet
 
 [Lesson 2](2-time.md) said that operators learn the time from the next item. On a live channel that item may never come. So `from_channel_live` also passes on the time, read from a clock that you give it. Use it with the `_live` form of an operator:

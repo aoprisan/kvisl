@@ -280,6 +280,7 @@ A new pair whenever either side has a new item.
 | `from_channel_live(ch, wait_ns, clock)` | The same, but also passes on the time when nothing comes. For the operators below. |
 | `send_all(source, sink)` | Sends every item. Waits when the channel is full. |
 | `send_or_discard(source, sink)` | Never waits. Drops an item that finds the channel full, and counts it. |
+| `send_latest(source, ch)` | Never waits. Drops the oldest item in a full channel, and counts it. |
 | `send_each(source, sinks)` | Sends every item to every channel. The slowest one sets the pace. |
 | `send_by(source, sinks, route)` | Sends each item to one channel, chosen by its key. |
 

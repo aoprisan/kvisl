@@ -33,5 +33,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 27. **Gaps next to Rx.** Done. `fold`, `combine_latest`, `recover`, and a tested way to merge producers in order of arrival. Checked with property tests against list versions, and with threads.
 28. **The two ends of a stream.** Done. `take_last`, `skip_last`, `default_if_empty`, and `take_before` and `skip_before` with live forms. Checked with property tests, and over channels.
 29. **Tutorials and a visual reference.** Done. Five lessons in `docs/tutorial` and a picture of each operator in `docs/operators.md`. The pictures are drawn from tests, and CI checks that pictures and lessons match the code.
+30. **The newest items.** Done. `send_latest` never waits and discards the oldest item instead of the newest. A `verify` model covers it, with planted mistakes that it must catch.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
