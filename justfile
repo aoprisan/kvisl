@@ -4,8 +4,8 @@ default: ci
 
 # Install the pinned compiler
 setup:
-    curl -fsSLo /tmp/blood-install.sh https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
-    sh /tmp/blood-install.sh --version 0.0.22
+    curl -fsSLo /tmp/blood-install.sh https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.sh
+    sh /tmp/blood-install.sh --version 0.0.23
 
 check:
     blood check
@@ -16,6 +16,10 @@ test *args:
 # Compare each pipeline with a hand-written loop
 bench:
     blood bench
+
+# The seismograph for your keyboard, or with `demo` for somebody else's
+seismograph *args:
+    blood run --release kvisl_examples.seismograph.main -- {{args}}
 
 # Draw the pictures of the docs again
 docs:

@@ -177,8 +177,8 @@ pub struct ReorderLiveSource<T, I> {
 /// `wait` late may still come, and must not count as late there too. An item later than that
 /// counts there as no earlier than the last time passed on.
 ///
-/// Over a channel, the operator after this one must be written as a literal: see "Chains over a
-/// channel" in the README.
+/// Over a channel, bind this with `let` before you pass it on: see "Chains over a channel" in the
+/// README.
 pub fn reorder_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, wait: u64, max: u64) -> ReorderLiveSource<T, I> requires max > 0 {
     ReorderLiveSource { source: move source, late: Late { wait, max }, tell: false }
 }

@@ -25,9 +25,9 @@ jobs:
           - build: release
             flags: --release
     env:
-      # Keep the version the same as `toolchain` in package.blood, and change the checksum with it.
-      BLOOD_VERSION: 0.0.22
-      INSTALLER_SHA256: 1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd
+      # Keep the version the same as `toolchain` in workspace.blood, and change the checksum with it.
+      BLOOD_VERSION: 0.0.23
+      INSTALLER_SHA256: efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +50,11 @@ jobs:
       # Not only `check`: some code is refused only when it is built (compiler finding 9 in CLAUDE.md).
       - name: Test
         run: blood test ${{ matrix.flags }}
+
+      # Fails if the live pipelines and the recording do not agree.
+      - name: Example
+        run: blood run ${{ matrix.flags }} kvisl_examples.seismograph.main -- demo | tail -n 3
+        shell: bash
 
       # Needs no compiler: compares the docs with the test files.
       - name: Docs

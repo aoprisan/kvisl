@@ -4,7 +4,7 @@ Pull-based streams with backpressure for Blood.
 
 ## Toolchain
 
-- Blood is pinned to 0.0.22 in `package.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
+- Blood is pinned to 0.0.23 in `workspace.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
 - Blood is newer than your training data. Never guess syntax or APIs. Use `blood guide language|ownership|effects|concurrency|testing|traps`, `blood guide std`, `blood show NAME` and `blood map --sig std/FILE.blood`.
 - Run `blood check` and `blood test` after every edit (`just ci`). GitHub runs both on every push and pull request, in dev and with `--release` (`.github/workflows/ci.yml`). A version bump changes that file too.
 - No FFI and no `unsafe`.
@@ -32,9 +32,9 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 - Errors are values in the stream or a `fails` row on the edge. Never drop an item silently: if an operator can discard, its name and docs say so.
 - State the ordering guarantee of every operator that has more than one input.
 
-## Compiler findings (0.0.22)
+## Compiler findings (0.0.23)
 
-Retry these on every toolchain bump.
+Retry these on every toolchain bump. All but 6, 11 and some variants of 2 were confirmed on 0.0.23.
 
 1. Closures cannot be stored in a struct, so a lazy `map(f)` value is impossible. A field of type `fn(u64) -> u64` checks, but `(m.f)(x)` is `not_built_yet: construct: malformed`. `Step` is the answer to both.
 2. A shared `trait Stage<A, B>` with `fn offer(mut s: Self, move item: A) -> Option<B> from {}` checks, and so does an impl for concrete types. A generic `impl<T: std.Storable>` that keeps or returns `item` is refused with `view_escapes`. Bounding the trait's own `A: std.Storable` gives `unsupported construct: generic_trait`, and a trait method with its own type parameter is `not_built_yet: trait_call`. Spelling the parameter `mut item: Option<A>` gets past the checker, but we do not rely on that.
@@ -44,10 +44,11 @@ Retry these on every toolchain bump.
 6. `@derive` of a trait with type parameters is `not_built_yet: trait_call`, so `std.meta` cannot generate a generic pipeline.
 7. In generic code, `match move ch.recv_timeout(5) { .Ok(x) => .Some(move x), .Err(.Timeout) => .None, .Err(.Closed) => .None }` is `view_escapes` for `x`. With one `.Err(why)` arm and a second `match why` inside it, the same code checks.
 8. An explicit `from` row must also name a generic parameter that is moved into the result: `fn a<C: std.Storable>(ch: std.sync.Channel<u64>, move clock: C) -> S<C> from { ch }` is `view_escapes` until it says `from { ch, clock }`.
-9. A list of sources that borrow cannot go through a generic function. With `struct M<I> { v: Vec<I> }`, `fn many<T: std.Storable, I: std.Iter<T>>(move v: Vec<I>) -> M<I> { M { v: move v } }` checks, but a call where `I` holds a `view` is refused when it is built: `unsupported ownership: BIR ownership rule BorrowedReturn`. Starting with an empty `M` and pushing each source works, hence `MergeAllSource.new` and `add`. `blood check` does not show this, so test every operator over a channel.
-10. No function can return a value that holds a `view` and also owns heap memory, if it got that value as a parameter. With `struct In { ch: view std.sync.Channel<u64>, held: Vec<u64> }`, `fn id<I>(move x: I) -> I { x }` checks, but calling it with an `In` is refused: `view_escapes` for a nested call, `BorrowedReturn` after a `let`. A struct literal at the call site works if the inner value was bound with `let` first. That is why `op` and `source` of the operators are `pub` (`docs/adr/0017-reorder-live.md`). Test chains over a channel, not only single operators.
+9. `blood check` does not find everything: some generic code is only refused when it is built for a source that borrows. So test every operator over a channel. (Before 0.0.23 a list of such sources could not go through a function at all, hence `MergeAllSource.new` and `add`.)
+10. A call that wraps a source which borrows and also owns heap memory cannot be nested in another call: `tumbling(reorder(from_channel(ch), ..), ..)` is `view_escapes`. With a `let` for each step it works since 0.0.23 (`chain_tests.blood`). Before, it needed a struct literal, which is why `op` and `source` of the operators are `pub` (`docs/adr/0017-reorder-live.md`).
 11. One type cannot implement a generic trait for two arguments: `impl Keep<u64> for S` next to `impl Keep<str> for S` is `overlapping_impl`. Hence `Before` and `BeforeLive`.
 12. A type parameter that appears only in the trait's argument, as in `impl<T: std.Storable> Keep<Vec<T>> for S`, checks alone, but a call that needs it is `unbound_impl_param`. Give the struct the parameter too: `struct Before<T> { at: u64 }`.
+13. New in 0.0.23: an `Iter` impl whose operator stores a clone of one type parameter must bound the others too. With `struct Op<F, R> { route: R, blank: F, all: Vec<F> }` and `o.all.push(o.blank.clone())`, `next` is refused with `next keeps a borrow in param 0` until it says `R: Route<A> + std.Storable`. Hence that bound on `tumbling_fold_by` and `scan_by`.
 
 ## Syntax that is easy to get wrong
 

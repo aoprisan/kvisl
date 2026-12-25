@@ -8,7 +8,7 @@ The name: From Icelandic kvísl, a branch or fork of a river.
 
 **[Tutorial](docs/README.md)** · **[Operators, with pictures](docs/operators.md)**
 
-To use it in your project, with Blood 0.0.22:
+To use it in your project, with Blood 0.0.23:
 
 ```sh
 blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --branch=main
@@ -17,11 +17,24 @@ blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --branch=main
 To work on kvisl itself:
 
 ```sh
-just setup   # install Blood 0.0.22
+just setup   # install Blood 0.0.23
 just ci      # check and test
 ```
 
 ![debounce gives the last item of a burst](docs/img/debounce.svg)
+
+## Try it: a seismograph for your keyboard
+
+![A curve of typing speed, with bursts and silences below it](docs/img/seismograph.gif)
+
+```sh
+just seismograph        # you type, Esc ends it
+just seismograph demo   # somebody else types
+```
+
+Three pipelines watch your keys at once: `hopping_fold_live` measures the speed, `sessions_live` finds the bursts, and `quiet_live` notices that you have stopped while you are still thinking. At the end the same functions read the recording and find the same things in microseconds, because the time comes with each key.
+
+It keeps when a key came and whether it was a letter, a space or a correction, never which key it was. It needs a Unix terminal. The program is [`examples/seismograph.blood`](examples/seismograph.blood).
 
 ## Example
 
@@ -83,7 +96,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
 - `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
 - `parallel(ahead)` runs slow work on several threads and gives the results in the order of the items, with at most `ahead` on their way. [Lesson 4](docs/tutorial/4-threads.md#slow-work-on-several-threads) shows how. If the order does not matter, let the workers read one shared channel and `send_all` into another, as below.
-- To merge several channels, start with `MergeAllByTimeSource.new()` or `MergeAllSource.new()` and `add` each `from_channel(ch)`. The list forms take only sources that borrow nothing.
+- To merge several channels, make a `Vec` of `from_channel(ch)` and give it to `merge_all` or `merge_all_by_time`, or start with `MergeAllSource.new()` or `MergeAllByTimeSource.new()` and `add` each.
 - Do not join the channels of one `send_by` again with `merge_all` or `merge_all_by_time`. The merge can wait for an empty channel while the producer waits for a full one. Use them for inputs that each have their own producer, or let a worker for each channel send into one shared channel, as below.
 
 The operators with one input, except `flatten`, also exist as plain values (`kvisl.Dedup.new()`, then `offer` and `finish`) for code that pushes items itself.
@@ -109,14 +122,14 @@ This is a sketch: `edges_tests.blood` has complete versions, one of them with `s
 
 ### Chains over a channel
 
-Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `scan_by`, `limit`, `quiet_by`, `sessions`, `window`, `batch`, `batch_within`, `distinct`, `take_last`, `skip_last` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
+A source that reads from a channel borrows it. Blood cannot follow that through nested calls, so give each step a name:
 
 ```blood
 let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND, 1000)
-let windows = kvisl.TumblingLiveSource { op: kvisl.Tumbling.new<u64>(60 * SECOND, 1000), source: move ordered }
+let windows = kvisl.tumbling_live(move ordered, 60 * SECOND, 1000)
 ```
 
-Or run those operators before the channel, on the producer's side, where plain calls work. `take_while`, `take_before`, `take_last`, `until_error`, `recover`, `flatten`, `reorder`, `tumbling_fold_by`, `hopping_fold`, `quiet_by` and the operators with several inputs cannot be written as literals, so for them this is the only way.
+The first operator can take `from_channel(ch)` directly. If you see `view_escapes`, a `let` is missing. `chain_tests.blood` has more of these.
 
 ## Speed
 

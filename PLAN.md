@@ -38,5 +38,7 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 32. **Work on several threads.** Done. `parallel` keeps the order of the items and bounds how many are on their way. The caller brings the threads. A `verify` model with two workers covers it, with planted mistakes that it must catch.
 33. **Many keys.** Done. The operators with keys take about the same time per item for ten keys and for thousands. `scan_by` keeps a step for each key. Checked with property tests against list versions.
 34. **So many in so much time.** Done. `limit` keeps at most a number of items in any stretch of time. Checked with property tests against a list version and against `throttle`.
+35. **A showcase.** Done. `examples/seismograph.blood` watches the keyboard with three live pipelines and checks them against the recording.
+36. **Blood 0.0.23.** Done. Chains over a channel need a `let` for each step and no more literals. `chain_tests.blood` compares them with the same chains over lists.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.

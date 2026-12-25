@@ -1,0 +1,138 @@
+/// The pipelines of the seismograph on recorded keys, with the time told in between, and live.
+namespace kvisl_examples.seismograph
+
+fn key(at: u64, value: Key) -> kvisl.Stamped<Key> { kvisl.Stamped { at, value } }
+
+/// Recorded keys, with the time told in between as a quiet channel does.
+struct Told { all: Vec<kvisl.Live<Key>>, next: u64 = 0 }
+
+impl std.Iter<kvisl.Live<Key>> for Told {
+    fn next(mut t: Self) -> Option<kvisl.Live<Key>> {
+        if t.next == t.all.len() { return .None }
+        t.next += 1
+        .Some(t.all[t.next - 1].clone())
+    }
+}
+
+test "what the terminal sends" {
+    assert kinds([104, 105, 32, 127]) == [Key.Letter, .Letter, .Gap, .Erase]
+    // An arrow key, and a letter of two bytes.
+    assert kinds([27, 91, 65]) == []
+    assert kinds([195, 169]) == [Key.Letter]
+    assert kinds([97, 3, 98]) == [Key.Letter, .End]
+    assert kinds([27]) == [Key.End]
+}
+
+test "a burst counts its words" {
+    let keys: Vec<kvisl.Stamped<Key>> = [key(5, .Letter), key(10, .Letter), key(20, .Erase), key(30, .Letter), key(40, .Gap), key(50, .Gap), key(70, .Letter), key(900, .End)]
+    assert burst(keys) == .Some(Found.Burst { from: 5, until: 70, keys: 7, words: 2, erased: 1 })
+    assert burst([key(5, .End)]) == .None
+}
+
+test "a small recording" {
+    let found = replay([key(1050, .Letter), key(1100, .Letter), key(5000, .Letter), key(9000, .End)])
+    // A new second starts every 100 ms. The first holds only the first key, the last only the second.
+    let first: Vec<Found> = []
+    for f in found { if f is .Speed { at, keys } { if at < 3000 && keys > 0 { first.push(f) } } }
+    assert first.len() == 11
+    assert first[0] == .Speed { at: 100, keys: 1 }
+    assert first[1] == .Speed { at: 200, keys: 2 }
+    assert first[10] == .Speed { at: 1100, keys: 1 }
+    let rest: Vec<Found> = []
+    for f in found { if f is .Speed { .. } { continue }; rest.push(f) }
+    assert rest == [
+        Found.Burst { from: 1050, until: 1100, keys: 2, words: 1, erased: 0 },
+        .Burst { from: 5000, until: 5000, keys: 1, words: 1, erased: 0 },
+        .Silence { since: 1100, until: .Some(5000) },
+        .Silence { since: 5000, until: .Some(9000) },
+    ]
+}
+
+test "being told the time changes when something is found, not what" {
+    verify.property(seed: 91, trials: 300) { mut t =>
+        let keys: Vec<kvisl.Stamped<Key>> = []
+        let told: Vec<kvisl.Live<Key>> = []
+        let at: u64 = 0
+        for _ in 0..t.pick(40) {
+            let wait = if t.pick(8) == 0 { t.pick(5000) } else { t.pick(300) }
+            let until = at + wait
+            // Any number of times on the way, but never later than the next key.
+            for _ in 0..t.pick(4) { at += t.pick(until - at + 1); told.push(.Now { at }) }
+            at = until
+            let value = [Key.Letter, .Gap, .Erase][t.pick(3)]
+            keys.push(key(at, value))
+            told.push(.Item { item: key(at, value) })
+        }
+        let found: Vec<Found> = []
+        speed(Told { all: told.clone() }, { (f: Found) -> () => found.push(f) })
+        bursts(Told { all: told.clone() }, { (f: Found) -> () => found.push(f) })
+        silences(Told { all: told.clone() }, { (f: Found) -> () => found.push(f) })
+        sorted_out(found) == replay(keys)
+    }
+}
+
+@timeout(ms: 60000)
+test "live, the three find what the recording says" {
+    provide { std.tasks.PoolTasks } {
+        let start = std.sync.wait_clock_ns()
+        let keys: std.sync.Channel<kvisl.Stamped<Key>> = kvisl.channel(16)
+        let found: Vec<Found> = []
+        let shown: u64 = 0
+        let recorded = scope {
+            let typist = fork {
+                let pause = std.sync.Channel.new<u64>(1)
+                let watch = Watch { start }
+                let all: Vec<kvisl.Stamped<Key>> = []
+                for wait in [120u64, 60, 90, 1200, 80, 40, 150] {
+                    let _ = pause.recv_timeout(wait * NS_PER_MS)
+                    let k = key(watch.now(), .Letter)
+                    all.push(k)
+                    let _ = keys.send(k)
+                }
+                let end = key(watch.now(), .End)
+                all.push(end)
+                let _ = keys.send(end)
+                keys.close()
+                std.sync.Channel.release(move pause)
+                all
+            }
+            observe(keys, start, { (_now: u64, f: Option<Found>) -> () =>
+                shown += 1
+                if f is .Some(f) { found.push(f) }
+            })
+            std.tasks.Task.join_ok(move typist)
+        }
+        std.sync.Channel.release(move keys)
+        let want = replay(recorded)
+        assert sorted_out(found) == want
+        assert want.len() > 10
+        // It is also called while nothing is found.
+        assert shown > found.len()
+    }
+}
+
+test "the picture shows what the pipelines found" {
+    let p = Panel {}
+    // The second that ended at 2.0 s, seen at 2.3 s: one column from the right.
+    p.note(.Speed { at: 1000, keys: 14 })
+    let heights = p.heights(2300)
+    assert heights[COLUMNS - 2] == 14
+    let sum: u64 = 0
+    for h in heights { sum += h }
+    assert sum == 14
+    p.note(.Silence { since: 2000, until: .None })
+    assert p.draw(5400).contains("for 3.4 s now")
+    p.note(.Silence { since: 2000, until: .Some(6100) })
+    assert p.draw(6200).contains("4.1 s was the longest")
+}
+
+test "the demo has a silence, five lines and corrections" {
+    let erased: u64 = 0
+    let silent: u64 = 0
+    for f in replay(demo()) {
+        if f is .Burst { erased: n, .. } { erased += n }
+        if f is .Silence { .. } { silent += 1 }
+    }
+    assert erased == 3
+    assert silent == 1
+}

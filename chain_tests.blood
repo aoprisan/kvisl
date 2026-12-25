@@ -1,0 +1,77 @@
+/// Chains of operators over a channel, built with plain calls. 
+namespace kvisl.tests
+
+/// Every item of a chain, and the same chain over a list to compare with.
+priv struct Ident {}
+
+impl kvisl.Route<kvisl.Stamped<u64>> for Ident {
+    fn key(mut _f: Self, item: kvisl.Stamped<u64>) -> u64 { item.value % 3 }
+}
+
+priv fn some_items() -> Vec<kvisl.Stamped<u64>> { [kvisl.Stamped { at: i * 3 + i % 4, value: i * 7 % 10 } for i in 0u64..60] }
+
+test "chain: tumbling after reorder" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(some_items())
+        let ordered = kvisl.reorder(kvisl.from_channel(a), 5, 10)
+        let source = kvisl.tumbling(move ordered, 20, 100)
+        assert all(move source) == all(kvisl.tumbling(kvisl.reorder(ListSource.new(some_items()), 5, 10), 20, 100))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "chain: changes_by after limit after reorder" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(some_items())
+        let ordered = kvisl.reorder(kvisl.from_channel(a), 5, 10)
+        let few = kvisl.limit(move ordered, 3, 10)
+        let source = kvisl.changes_by(move few, 5, Ident {})
+        assert all(move source) == all(kvisl.changes_by(kvisl.limit(kvisl.reorder(ListSource.new(some_items()), 5, 10), 3, 10), 5, Ident {}))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "chain: take_last after quiet_by after reorder" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(some_items())
+        let ordered = kvisl.reorder(kvisl.from_channel(a), 5, 10)
+        let quiet = kvisl.quiet_by(move ordered, 7, 5, Ident {})
+        let source = kvisl.take_last(move quiet, 4)
+        assert all(move source) == all(kvisl.take_last(kvisl.quiet_by(kvisl.reorder(ListSource.new(some_items()), 5, 10), 7, 5, Ident {}), 4))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "chain: flatten after batch, and text" {
+    provide { std.tasks.PoolTasks } {
+        let words: Vec<str> = ["a", "a", "b", "c", "c", "a"]
+        let a: std.sync.Channel<str> = filled(words)
+        let changes = kvisl.dedup(kvisl.from_channel(a))
+        let pairs = kvisl.batch(move changes, 2)
+        let source = kvisl.flatten(move pairs)
+        assert all(move source) == ["a", "b", "c", "a"]
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "chain: merge_all over a list of channels" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<u64> = filled([1u64, 2])
+        let b: std.sync.Channel<u64> = filled([3u64])
+        let sources: Vec<kvisl.ChannelSource<u64>> = [kvisl.from_channel(a), kvisl.from_channel(b)]
+        let merged = kvisl.merge_all(move sources)
+        assert all(move merged) == [1, 3, 2]
+        std.sync.Channel.release(move a)
+        std.sync.Channel.release(move b)
+    }
+}
+
+test "chain: live operators after reorder_live" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(some_items())
+        let ordered = kvisl.reorder_live(kvisl.from_channel_live(a, 100_000, Steps {}), 5, 10)
+        let source = kvisl.tumbling_live(move ordered, 20, 100)
+        assert all(move source) == all(kvisl.tumbling(kvisl.reorder(ListSource.new(some_items()), 5, 10), 20, 100))
+        std.sync.Channel.release(move a)
+    }
+}
