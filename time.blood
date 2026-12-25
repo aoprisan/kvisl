@@ -1,5 +1,5 @@
-/// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `Tumbling`,
-/// `TumblingFold`, `Sessions`, and the source `reorder`.
+/// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `BatchWithin`,
+/// `Tumbling`, `TumblingFold`, `Sessions`, and the source `reorder`.
 ///
 /// None of them reads a clock. Time moves only when an item arrives, so an operator that is
 /// waiting for time to pass answers when the next item shows that it has, or at `finish`. A
@@ -234,6 +234,78 @@ pub fn Tumbling.advance<T: std.Storable>(mut t: Tumbling<T>, now: u64) -> Option
 pub fn Tumbling.finish<T: std.Storable>(mut t: Tumbling<T>) -> Option<Tumbled<T>> {
     if t.held.is_empty() { return .None }
     .Some(Tumbled { start: t.window * t.width, items: std.mem.take(mut t.held), more: false })
+}
+
+/// Groups items into batches of `size`, but holds none for longer than `wait`. A batch starts with
+/// its first item and comes out when it is full, or once `wait` has passed since then.
+pub struct BatchWithin<T> {
+    priv size: u64,
+    priv wait: u64,
+    priv clock: Watermark,
+    /// When the first item of `held` came.
+    priv first: u64,
+    priv held: Vec<Stamped<T>>,
+}
+
+/// `size` is at least 2, because one item can end a batch and must then not fill the next one.
+pub fn BatchWithin.new<T>(size: u64, wait: u64) -> BatchWithin<T> requires size > 1 && wait > 0 {
+    BatchWithin { size, wait, clock: Watermark {}, first: 0, held: [] }
+}
+
+/// Gives the batch if this item fills it. If `wait` was over before this item, gives the batch
+/// without it.
+pub fn BatchWithin.offer<T: std.Storable>(mut b: BatchWithin<T>, move item: Stamped<T>) -> Option<Vec<Stamped<T>>> {
+    let now = seen(mut b.clock, item.at)
+    if !b.held.is_empty() && now - b.first >= b.wait {
+        let out = std.mem.take(mut b.held)
+        b.first = now
+        b.held.push(move item)
+        return .Some(move out)
+    }
+    if b.held.is_empty() { b.first = now }
+    b.held.push(move item)
+    if b.held.len() < b.size { return .None }
+    .Some(std.mem.take(mut b.held))
+}
+
+/// Says that it is now `now`, with no new item. Gives the batch if `wait` is over. Later items
+/// count as no earlier than `now`.
+pub fn BatchWithin.advance<T: std.Storable>(mut b: BatchWithin<T>, now: u64) -> Option<Vec<Stamped<T>>> {
+    let at = seen(mut b.clock, now)
+    if b.held.is_empty() || at - b.first < b.wait { return .None }
+    .Some(std.mem.take(mut b.held))
+}
+
+/// The last batch, even though it is not full and `wait` may not be over.
+pub fn BatchWithin.finish<T: std.Storable>(mut b: BatchWithin<T>) -> Option<Vec<Stamped<T>>> {
+    if b.held.is_empty() { return .None }
+    .Some(std.mem.take(mut b.held))
+}
+
+/// `BatchWithin` over a source. Built by `batch_within`.
+pub struct BatchWithinSource<T, I> {
+    pub op: BatchWithin<T>,
+    pub source: I,
+}
+
+/// The items of `source` in batches of at most `size`, in order. Like `batch`, but a batch also ends
+/// when `wait` has passed since its first item, so that a slow stream does not hold items back for
+/// long. This one learns the time from the next item: on a channel that may go quiet, use
+/// `batch_within_live`.
+///
+/// Send the batches between threads and read them with `flatten`. That costs less than sending
+/// items one by one.
+pub fn batch_within<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, size: u64, wait: u64) -> BatchWithinSource<T, I> requires size > 1 && wait > 0 {
+    BatchWithinSource { op: BatchWithin.new(size, wait), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Vec<Stamped<T>>> for BatchWithinSource<T, I> {
+    fn next(mut s: Self) -> Option<Vec<Stamped<T>>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        s.op.finish()
+    }
 }
 
 /// `Tumbling` over a source. Built by `tumbling`.

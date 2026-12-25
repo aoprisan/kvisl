@@ -158,3 +158,48 @@ test "late items and a quiet channel still give a full window" {
         std.sync.Channel.release(move ch)
     }
 }
+
+test "batch_within_live gives the same as batch_within, and sooner" {
+    verify.property(seed: 62, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let live = with_ticks(mut t, xs)
+        let size = 2 + t.pick(5)
+        let wait = 1 + t.pick(20)
+        all(kvisl.batch_within_live(ListSource.new(live.clone()), size, wait)) == all(kvisl.batch_within(ListSource.new(xs.clone()), size, wait))
+    }
+    let live: Vec<kvisl.Live<u64>> = [
+        .Item { item: kvisl.Stamped { at: 5, value: 1 } },
+        .Now { at: 14 },
+        .Now { at: 15 },
+        .Item { item: kvisl.Stamped { at: 70, value: 2 } },
+    ]
+    let b = kvisl.batch_within_live(ListSource.new(move live), 9, 10)
+    assert b.next() == .Some(stamps([(5, 1)]))
+    assert b.source.pulled == 3
+}
+
+/// Reads one channel and passes its items on in batches.
+priv fn pack(from: std.sync.Channel<kvisl.Stamped<u64>>, to: std.sync.Channel<Vec<kvisl.Stamped<u64>>>) {
+    let batches = kvisl.batch_within_live(kvisl.from_channel_live(from, 100_000, Steps {}), 4, 50)
+    let _ = kvisl.send_all(mut batches, to.sink())
+}
+
+test "batches cross threads, and a quiet channel does not hold the last ones back" {
+    provide { std.tasks.PoolTasks } {
+        let from: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(4)
+        let to: std.sync.Channel<Vec<kvisl.Stamped<u64>>> = kvisl.channel(2)
+        scope {
+            let packer = fork { pack(from, to) }
+            for i in 0u64..6 { let _ = from.send(kvisl.Stamped { at: 0, value: i }) }
+            // The channel stays open, and still all six arrive.
+            let items = kvisl.flatten(kvisl.from_channel(to))
+            for i in 0u64..6 { assert items.next() == .Some(kvisl.Stamped { at: 0, value: i }) }
+            assert !from.is_closed()
+            std.sync.Channel.close(from)
+            assert items.next().is_none()
+            std.tasks.Task.join_ok(move packer)
+        }
+        std.sync.Channel.release(move from)
+        std.sync.Channel.release(move to)
+    }
+}
