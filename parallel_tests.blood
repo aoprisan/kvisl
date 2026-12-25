@@ -1,0 +1,383 @@
+/// `parallel`: a model of its tickets and slots, and the real thing on threads. The model has two
+/// workers, and takes one channel operation as one step.
+namespace kvisl.tests
+
+@derive(Copy)
+priv enum Lapse {
+    None,
+    /// The feeder hands items over without a ticket.
+    NoTickets,
+    /// The consumer gives the ticket back before it takes the result.
+    TicketFirst,
+    /// The feeder does not mark the end.
+    NoEnd,
+    /// `stop` leaves the tickets open.
+    HalfStop,
+}
+
+@derive(Copy)
+priv struct Crew { ahead: u64, items: u64, lapse: Lapse }
+
+@derive(Copy, Eq, std.Hash)
+priv enum Feeder { Pulling, Waiting, Handing, Ending, Marking, Done }
+
+@derive(Copy, Eq, std.Hash)
+priv enum Reader { Taking, Returning, Done }
+
+@derive(Eq, std.Hash)
+priv struct CrewState {
+    /// Reads to the end and never stops first.
+    patient: bool,
+    pulled: u64 = 0,
+    feeder: Feeder = .Pulling,
+    tickets: u64 = 0,
+    jobs: Vec<u64> = [],
+    jobs_closed: bool = false,
+    stopped: bool = false,
+    /// 0 is empty, 1 is the end, and `n + 2` is the result of item `n`.
+    slots: Vec<u64>,
+    /// 0 is free, `n + 1` works on item `n`.
+    workers: Vec<u64> = [0, 0],
+    home: Vec<bool> = [false, false],
+    next: u64 = 0,
+    reader: Reader = .Taking,
+    wrong: bool = false,
+}
+
+@derive(Copy, Eq, std.Hash)
+priv enum CrewAct { Pull, SourceEnds, Ticket, Hand, Mark, Take { worker: u64 }, Leave { worker: u64 }, GoHome { worker: u64 }, Read, Return, Stop, Idle }
+
+priv fn crew_step(m: Crew, s: CrewState, a: CrewAct) -> Option<CrewState> {
+    let n = s.clone()
+    match a {
+        .Pull => {
+            if !(s.feeder is .Pulling) || s.pulled == m.items { return .None }
+            n.pulled += 1
+            n.feeder = if m.lapse is .NoTickets { .Handing } else { .Waiting }
+        }
+        .SourceEnds => {
+            if !(s.feeder is .Pulling) { return .None }
+            n.feeder = .Ending
+        }
+        .Ticket => {
+            if !(s.feeder is .Waiting | .Ending) { return .None }
+            if s.stopped && !(m.lapse is .HalfStop) {
+                n.feeder = .Done
+                n.jobs_closed = true
+            } else {
+                if s.tickets == m.ahead { return .None }
+                n.tickets += 1
+                n.feeder = if s.feeder is .Waiting { .Handing } else { .Marking }
+            }
+        }
+        .Hand => {
+            if !(s.feeder is .Handing) { return .None }
+            if s.stopped {
+                n.feeder = .Done
+            } else {
+                if s.jobs.len() == m.ahead { return .None }
+                n.jobs.push(s.pulled - 1)
+                n.feeder = .Pulling
+            }
+        }
+        .Mark => {
+            if !(s.feeder is .Marking) { return .None }
+            let slot = s.pulled % m.ahead
+            if !(m.lapse is .NoEnd) && !s.stopped {
+                if s.slots[slot] != 0 { return .None }
+                n.slots[slot] = 1
+            }
+            n.feeder = .Done
+            n.jobs_closed = true
+        }
+        .Take { worker } => {
+            if s.workers[worker] != 0 || s.home[worker] || s.jobs.is_empty() { return .None }
+            n.workers[worker] = s.jobs[0] + 1
+            n.jobs = s.jobs.slice(1, s.jobs.len())
+        }
+        .Leave { worker } => {
+            if s.workers[worker] == 0 { return .None }
+            let item = s.workers[worker] - 1
+            n.workers[worker] = 0
+            if s.stopped {
+                n.home[worker] = true
+            } else {
+                if s.slots[item % m.ahead] != 0 { return .None }
+                n.slots[item % m.ahead] = item + 2
+            }
+        }
+        .GoHome { worker } => {
+            if s.workers[worker] != 0 || s.home[worker] { return .None }
+            if !s.stopped && !(s.jobs_closed && s.jobs.is_empty()) { return .None }
+            n.home[worker] = true
+        }
+        .Read => {
+            if m.lapse is .TicketFirst {
+                // Here `Return` comes first.
+                if !(s.reader is .Returning) { return .None }
+            } else if !(s.reader is .Taking) { return .None }
+            let slot = s.next % m.ahead
+            if s.slots[slot] == 0 {
+                if !s.stopped { return .None }
+                n.reader = .Done
+            } else if s.slots[slot] == 1 {
+                n.reader = .Done
+                n.wrong = s.next != s.pulled
+            } else {
+                n.wrong = s.slots[slot] != s.next + 2
+                n.slots[slot] = 0
+                n.next += 1
+                n.reader = if m.lapse is .TicketFirst { .Taking } else { .Returning }
+            }
+        }
+        .Return => {
+            if m.lapse is .TicketFirst {
+                if !(s.reader is .Taking) || (s.tickets == 0 && !s.stopped) { return .None }
+                n.reader = .Returning
+            } else {
+                if !(s.reader is .Returning) { return .None }
+                n.reader = .Taking
+            }
+            if s.tickets > 0 { n.tickets -= 1 }
+        }
+        .Stop => {
+            if s.patient || s.stopped || s.reader is .Done { return .None }
+            n.stopped = true
+            n.jobs_closed = true
+        }
+        .Idle => { if !(s.feeder is .Done) || !(s.reader is .Done) || !s.home[0] || !s.home[1] { return .None } }
+    }
+    .Some(move n)
+}
+
+impl verify.Model<CrewState, CrewAct> for Crew {
+    fn init(m: Self, mut out: Vec<CrewState>) {
+        for patient in [true, false] { out.push(CrewState { patient, slots: [0 for _ in 0..m.ahead] }) }
+    }
+
+    fn actions(m: Self, s: CrewState, mut out: Vec<CrewAct>) {
+        if s.wrong { return }
+        let every: Vec<CrewAct> = [
+            .Pull, .SourceEnds, .Ticket, .Hand, .Mark, .Read, .Return, .Stop, .Idle,
+            .Take { worker: 0 }, .Leave { worker: 0 }, .GoHome { worker: 0 },
+            .Take { worker: 1 }, .Leave { worker: 1 }, .GoHome { worker: 1 },
+        ]
+        for a in every { if crew_step(m, s, a).is_some() { out.push(a) } }
+    }
+
+    fn step(m: Self, s: CrewState, a: CrewAct) -> Option<CrewState> { crew_step(m, s, a) }
+
+    fn check(m: Self, s: CrewState, mut broken: Vec<verify.FailureId>) {
+        if s.wrong { broken.push(verify.FailureId.invariant("order", .Custom("not the next result"))) }
+        // One more is in the feeder's hand while it waits for a ticket.
+        if s.pulled > s.next + m.ahead + 1 { broken.push(verify.FailureId.invariant("bound", .Custom("too far ahead"))) }
+    }
+}
+
+impl verify.Named<CrewAct> for Crew {
+    fn action_name(_m: Self, a: CrewAct) -> str {
+        match a {
+            .Pull => "pull", .SourceEnds => "source ends", .Ticket => "ticket", .Hand => "hand", .Mark => "mark",
+            .Take { worker } => "take $worker", .Leave { worker } => "leave $worker", .GoHome { worker } => "go home $worker",
+            .Read => "read", .Return => "return", .Stop => "stop", .Idle => "idle",
+        }
+    }
+}
+
+priv fn crew_proof(ahead: u64, lapse: Lapse) -> verify.Proof<CrewAct> {
+    verify.spec<Crew, CrewState, CrewAct>(Crew { ahead, items: 5, lapse }).try_explore(.{ name: "crew", max_states: .Some(400_000), deadlock: true }).verdict
+}
+
+@timeout(ms: 60000)
+test "parallel keeps the order and its bound, and never deadlocks" {
+    for ahead in 1..=3 { crew_proof(ahead, .None).assert_proved() }
+}
+
+@timeout(ms: 60000)
+test "the model catches a parallel without tickets, without an end and with half a stop" {
+    verify.breaks("no tickets", crew_proof(2, .NoTickets), op: .Some("bound")).assert_caught()
+    verify.breaks("ticket first", crew_proof(2, .TicketFirst), op: .Some("order")).assert_caught()
+    verify.breaks("no end", crew_proof(2, .NoEnd), kind: .Some(.Deadlock)).assert_caught()
+    verify.breaks("half stop", crew_proof(2, .HalfStop), kind: .Some(.Deadlock)).assert_caught()
+}
+
+// ---- on threads ----
+
+/// Takes longer for some items than for others, without a clock.
+priv fn uneven(x: u64) -> u64 {
+    let spin = std.sync.Atomic.new(0u64)
+    for _ in 0..(x * 7919) % 400 { count_one(spin) }
+    x * 2
+}
+
+priv fn hands(p: kvisl.Parallel<u64, u64>) -> u64 { p.work({ (move x: u64) -> u64 => uneven(x) }) }
+
+@timeout(ms: 60000)
+test "parallel gives every result, in the order of the items" {
+    provide { std.tasks.PoolTasks } {
+        for ahead in [1u64, 3, 16] {
+            for n in [0u64, 1, 16, 5000] {
+                let p = kvisl.parallel<u64, u64>(ahead)
+                scope {
+                    let feeder = fork { let source = std.iter.range(0, n); p.feed(mut source) }
+                    let a = fork { hands(p) }
+                    let b = fork { hands(p) }
+                    let c = fork { hands(p) }
+                    // The results are a source like any other.
+                    let results = p.results()
+                    let rest = kvisl.skip(move results, 0)
+                    assert all(move rest) == [x * 2 for x in 0..n]
+                    assert std.tasks.Task.join_ok(move feeder) == .All { count: n }
+                    assert std.tasks.Task.join_ok(move a) + std.tasks.Task.join_ok(move b) + std.tasks.Task.join_ok(move c) == n
+                }
+                kvisl.Parallel.release(move p)
+            }
+        }
+    }
+}
+
+/// Each call waits until `here` threads are in it.
+priv fn together(p: kvisl.Parallel<u64, bool>, here: std.sync.Latch) {
+    let _ = p.work({ (move _x: u64) -> bool =>
+        here.count_down()
+        here.wait_timeout(std.time.millis(10000))
+    })
+}
+
+@timeout(ms: 60000)
+test "the workers of a parallel are at work at the same time" {
+    provide { std.tasks.PoolTasks } {
+        let p = kvisl.parallel<u64, bool>(3)
+        let here = std.sync.Latch.new(3)
+        scope {
+            let feeder = fork { let source = std.iter.range(0, 3); p.feed(mut source) }
+            let a = fork { together(p, here) }
+            let b = fork { together(p, here) }
+            let c = fork { together(p, here) }
+            assert all(p.results()) == [true, true, true]
+            let _ = std.tasks.Task.join_ok(move feeder)
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+            std.tasks.Task.join_ok(move c)
+        }
+        kvisl.Parallel.release(move p)
+    }
+}
+
+/// Item 0 waits for `go`. The others are quick.
+priv fn stuck_first(p: kvisl.Parallel<u64, u64>, go: std.sync.Latch) {
+    let _ = p.work({ (move x: u64) -> u64 => if x == 0 { go.wait() }; x })
+}
+
+@timeout(ms: 60000)
+test "a slow item stops the source within the bound" {
+    provide { std.tasks.PoolTasks } {
+        let p = kvisl.parallel<u64, u64>(4)
+        let go = std.sync.Latch.new(1)
+        let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        scope {
+            let feeder = fork { let source = Numbers { pulled }; let some = kvisl.take(move source, 100); p.feed(mut some) }
+            let a = fork { stuck_first(p, go) }
+            let b = fork { stuck_first(p, go) }
+            pause(std.time.millis(50))
+            // Four are on their way and one is in the feeder's hand.
+            assert pulled.load(.SeqCst) == 5
+            go.count_down()
+            assert all(p.results()) == [i for i in 0..100]
+            let _ = std.tasks.Task.join_ok(move feeder)
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+        }
+        kvisl.Parallel.release(move p)
+    }
+}
+
+@timeout(ms: 60000)
+test "stop ends an endless parallel" {
+    provide { std.tasks.PoolTasks } {
+        for taken in [0u64, 1, 50] {
+            let p = kvisl.parallel<u64, u64>(4)
+            let pulled: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+            scope {
+                let feeder = fork { let source = Numbers { pulled }; p.feed(mut source) }
+                let a = fork { hands(p) }
+                let b = fork { hands(p) }
+                let results = p.results()
+                for i in 0..taken { assert results.next() == .Some(i * 2) }
+                p.stop()
+                match std.tasks.Task.join_ok(move feeder) {
+                    .Stopped { count, unsent } => { assert unsent == count && count <= taken + 4 }
+                    .All { .. } => { assert false }
+                }
+                let _ = std.tasks.Task.join_ok(move a)
+                let _ = std.tasks.Task.join_ok(move b)
+                // What was ready may still come, in order, and then nothing.
+                let at = taken
+                while results.next() is .Some(x) { assert x == at * 2; at += 1 }
+                assert at <= taken + 4 && results.next().is_none()
+            }
+            kvisl.Parallel.release(move p)
+        }
+    }
+}
+
+priv fn checked(p: kvisl.Parallel<u64, Result<u64, str>>) {
+    let _ = p.work({ (move x: u64) -> Result<u64, str> => if x == 7 { .Err("seven") } else { .Ok(x) } })
+}
+
+@timeout(ms: 60000)
+test "work that fails gives its error in the right place" {
+    provide { std.tasks.PoolTasks } {
+        let p = kvisl.parallel<u64, Result<u64, str>>(4)
+        scope {
+            let feeder = fork { let source = std.iter.range(0, 100); p.feed(mut source) }
+            let a = fork { checked(p) }
+            let b = fork { checked(p) }
+            let good = kvisl.until_error(p.results())
+            let got: Vec<u64> = []
+            while good.next() is .Some(x) { got.push(x) }
+            assert got == [0, 1, 2, 3, 4, 5, 6]
+            assert good.take_error() == .Some("seven")
+            p.stop()
+            let _ = std.tasks.Task.join_ok(move feeder)
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+        }
+        kvisl.Parallel.release(move p)
+    }
+}
+
+priv struct Twofold {}
+
+impl kvisl.Step<u64, u64> for Twofold {
+    fn step(mut _s: Self, move x: u64) -> u64 { uneven(x) }
+}
+
+priv fn any_order(jobs: std.sync.Channel<u64>, done: std.sync.Channel<u64>) {
+    let results = kvisl.scan(kvisl.from_channel(jobs), Twofold {})
+    let _ = kvisl.send_all(mut results, done.sink())
+}
+
+@timeout(ms: 60000)
+test "without an order, two shared channels are enough" {
+    provide { std.tasks.PoolTasks } {
+        let jobs: std.sync.Channel<u64> = kvisl.channel(4)
+        let done: std.sync.Channel<u64> = kvisl.channel(4)
+        let guard = done.sink()
+        scope {
+            let feeder = fork { let source = std.iter.range(0, 1000); kvisl.send_all(mut source, jobs.sink()) }
+            let a = fork { any_order(jobs, done) }
+            let b = fork { any_order(jobs, done) }
+            let consumer = fork { all(kvisl.from_channel(done)) }
+            let _ = std.tasks.Task.join_ok(move feeder)
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+            std.sync.Sink.release(move guard)
+            let got = std.tasks.Task.join_ok(move consumer)
+            got.sort()
+            assert got == [x * 2 for x in 0..1000]
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move done)
+    }
+}

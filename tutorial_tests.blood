@@ -276,3 +276,32 @@ test "find the sensor that stopped" {
     assert silent.next() == .Some(kvisl.KeyedQuietTime { key: 1, since: 10, until: .None })
     assert silent.next() == .None
 }
+
+/// Stands for work that takes long.
+fn square(p: kvisl.Parallel<u64, u64>) {
+    let _ = p.work({ (move x: u64) -> u64 => x * x })
+}
+
+test "slow work on several threads" {
+    provide { std.tasks.PoolTasks } {
+        // At most 4 items are on their way at a time.
+        let p = kvisl.parallel<u64, u64>(4)
+        scope {
+            let feeder = fork {
+                let source = Countdown { left: 5 }
+                p.feed(mut source)
+            }
+            let one = fork { square(p) }
+            let two = fork { square(p) }
+            let results = p.results()
+            let got: Vec<u64> = []
+            while results.next() is .Some(x) { got.push(x) }
+            // In the order of the items, whichever was done first.
+            assert got == [25, 16, 9, 4, 1]
+            assert std.tasks.Task.join_ok(move feeder) == .All { count: 5 }
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        kvisl.Parallel.release(move p)
+    }
+}

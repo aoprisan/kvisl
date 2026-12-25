@@ -22,6 +22,7 @@ An operator with a time gives its result when the next item shows that the time 
 | fix the order of late items | [`reorder`](#reorder) |
 | try again after an error | [`recover`](#recover) |
 | pass many small items between threads quickly | [`batch_within`](#batch_within), then [`flatten`](#flatten) |
+| do slow work on several threads | [`parallel`](tutorial/4-threads.md#slow-work-on-several-threads) |
 | pass items between threads | [the edges](#threads) |
 
 ## Pick, drop, change
@@ -290,6 +291,7 @@ A new pair whenever either side has a new item.
 | `send_latest(source, ch)` | Never waits. Drops the oldest item in a full channel, and counts it. |
 | `send_each(source, sinks)` | Sends every item to every channel. The slowest one sets the pace. |
 | `send_by(source, sinks, route)` | Sends each item to one channel, chosen by its key. |
+| `parallel(ahead)` | Runs slow work on several threads. The results keep the order of the items. |
 
 [Lesson 4](tutorial/4-threads.md) shows them at work.
 

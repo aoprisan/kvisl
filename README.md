@@ -50,7 +50,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest`, `combine_latest` |
 | One result | `fold` |
 | Live | `take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `batch_within_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
-| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_latest`, `send_each`, `send_by` |
+| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_latest`, `send_each`, `send_by`, `parallel` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `distinct`, `filter`, `skip`, `skip_while`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
@@ -80,6 +80,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 - `send_latest` never waits either, but discards the oldest item in the channel instead. With a bound of 1 the consumer always gets the newest reading.
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
 - `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
+- `parallel(ahead)` runs slow work on several threads and gives the results in the order of the items, with at most `ahead` on their way. [Lesson 4](docs/tutorial/4-threads.md#slow-work-on-several-threads) shows how. If the order does not matter, let the workers read one shared channel and `send_all` into another, as below.
 - To merge several channels, start with `MergeAllByTimeSource.new()` or `MergeAllSource.new()` and `add` each `from_channel(ch)`. The list forms take only sources that borrow nothing.
 - Do not join the channels of one `send_by` again with `merge_all` or `merge_all_by_time`. The merge can wait for an empty channel while the producer waits for a full one. Use them for inputs that each have their own producer, or let a worker for each channel send into one shared channel, as below.
 
@@ -126,5 +127,28 @@ Or run those operators before the channel, on the producer's side, where plain c
 | dedup, average with `tumbling` | 58 to 59 µs | 39 to 45 µs |
 
 `tumbling` costs more because it stores each window's items. The machine was noisy, so measure on your own.
+
+Between two threads, a million numbers cost this much each (median of 5 runs, 4 cores):
+
+| Sent as | Bound | Time per item |
+|---|---:|---:|
+| Single items | 1 | 792 ns |
+| Single items | 16 | 109 ns |
+| Single items | 1024 | 71 ns |
+| Batches of 64 | 16 | 60 ns |
+| Batches of 256 | 16 | 24 ns |
+
+So avoid a bound of 1 unless you need it, and send tiny items in batches.
+
+`parallel(16)` on the same machine, time per item:
+
+| Work per item | Loop | 1 worker | 2 workers | 4 workers |
+|---|---:|---:|---:|---:|
+| Almost none | 0 µs | 2.2 µs | 1.3 µs | 0.9 µs |
+| 12 µs | 12 µs | 17 µs | 7.5 µs | 6.7 µs |
+| 124 µs | 124 µs | 134 µs | 64 µs | 38 µs |
+| 1.25 ms | 1250 µs | 1200 µs | 642 µs | 329 µs |
+
+It pays off for work of about 10 µs and more.
 
 The reasons behind the design are in `docs/adr`. See `PLAN.md` for what is done and what comes next.

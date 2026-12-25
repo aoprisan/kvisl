@@ -35,5 +35,6 @@ Milestones 1 to 6 are done. Milestone 7 is done except for the `v0.1.0` tag, whi
 29. **Tutorials and a visual reference.** Done. Five lessons in `docs/tutorial` and a picture of each operator in `docs/operators.md`. The pictures are drawn from tests, and CI checks that pictures and lessons match the code.
 30. **The newest items.** Done. `send_latest` never waits and discards the oldest item instead of the newest. A `verify` model covers it, with planted mistakes that it must catch.
 31. **Batches that do not wait.** Done. `batch_within` ends a batch when it is full or when its first item is too old, with a live form. Checked with property tests against a list version, and over channels.
+32. **Work on several threads.** Done. `parallel` keeps the order of the items and bounds how many are on their way. The caller brings the threads. A `verify` model with two workers covers it, with planted mistakes that it must catch.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
