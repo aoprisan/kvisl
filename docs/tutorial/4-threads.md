@@ -75,6 +75,8 @@ test "a producer that cannot wait" {
 }
 ```
 
+The consumer gets the two oldest items here. If it needs the newest ones, use `send_latest(mut source, ch)`: it makes room by throwing away the oldest item in the channel.
+
 ## A channel that goes quiet
 
 [Lesson 2](2-time.md) said that operators learn the time from the next item. On a live channel that item may never come. So `from_channel_live` also passes on the time, read from a clock that you give it. Use it with the `_live` form of an operator:
@@ -108,6 +110,43 @@ test "a channel that goes quiet" {
 ```
 
 In a program, the clock returns the real time, in the same unit as your items. The rest stays the same.
+
+## Slow work on several threads
+
+`scan` handles one item at a time. If each takes long, let several workers share them. `parallel` has three sides: `feed` pulls the source, `work` runs your function, and `results` is a source again:
+
+```blood
+/// Stands for work that takes long.
+fn square(p: kvisl.Parallel<u64, u64>) {
+    let _ = p.work({ (move x: u64) -> u64 => x * x })
+}
+
+test "slow work on several threads" {
+    provide { std.tasks.PoolTasks } {
+        // At most 4 items are on their way at a time.
+        let p = kvisl.parallel<u64, u64>(4)
+        scope {
+            let feeder = fork {
+                let source = Countdown { left: 5 }
+                p.feed(mut source)
+            }
+            let one = fork { square(p) }
+            let two = fork { square(p) }
+            let results = p.results()
+            let got: Vec<u64> = []
+            while results.next() is .Some(x) { got.push(x) }
+            // In the order of the items, whichever was done first.
+            assert got == [25, 16, 9, 4, 1]
+            assert std.tasks.Task.join_ok(move feeder) == .All { count: 5 }
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        kvisl.Parallel.release(move p)
+    }
+}
+```
+
+It holds at most as many items as you say, so a single slow one cannot make the others pile up. If you stop reading before the end, call `p.stop()`, or the others wait forever. For work of less than about 10 microseconds, a plain `scan` is faster.
 
 ## More than two threads
 

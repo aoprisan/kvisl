@@ -21,6 +21,8 @@ An operator with a time gives its result when the next item shows that the time 
 | compare two sensors | [`with_latest`](#with_latest) or [`combine_latest`](#combine_latest) |
 | fix the order of late items | [`reorder`](#reorder) |
 | try again after an error | [`recover`](#recover) |
+| pass many small items between threads quickly | [`batch_within`](#batch_within), then [`flatten`](#flatten) |
+| do slow work on several threads | [`parallel`](tutorial/4-threads.md#slow-work-on-several-threads) |
 | pass items between threads | [the edges](#threads) |
 
 ## Pick, drop, change
@@ -171,6 +173,12 @@ Gives the newest value at even times, and repeats it if nothing came.
 
 ## Group by time
 
+### batch_within
+
+Gives groups of `n` items, but holds none for longer than `wait`: a group also ends when its first item is that old. Use it to send items between threads in batches. After a quiet spell, the plain form learns the time only from the next item, as in the picture. The live form does not wait for it.
+
+![batch_within](img/batch_within.svg)
+
 ### tumbling
 
 Groups the items of each window. A window with more than `max` comes in parts, marked `more`.
@@ -280,8 +288,10 @@ A new pair whenever either side has a new item.
 | `from_channel_live(ch, wait_ns, clock)` | The same, but also passes on the time when nothing comes. For the operators below. |
 | `send_all(source, sink)` | Sends every item. Waits when the channel is full. |
 | `send_or_discard(source, sink)` | Never waits. Drops an item that finds the channel full, and counts it. |
+| `send_latest(source, ch)` | Never waits. Drops the oldest item in a full channel, and counts it. |
 | `send_each(source, sinks)` | Sends every item to every channel. The slowest one sets the pace. |
 | `send_by(source, sinks, route)` | Sends each item to one channel, chosen by its key. |
+| `parallel(ahead)` | Runs slow work on several threads. The results keep the order of the items. |
 
 [Lesson 4](tutorial/4-threads.md) shows them at work.
 
@@ -289,7 +299,7 @@ A new pair whenever either side has a new item.
 
 These work like the operator without `_live`, after `from_channel_live`. They also answer when time passes and no item comes:
 
-`take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `resample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `quiet_live`, `quiet_by_live`
+`take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `resample_live`, `batch_within_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `quiet_live`, `quiet_by_live`
 
 ## The structs you write
 

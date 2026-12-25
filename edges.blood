@@ -99,6 +99,61 @@ pub fn send_or_discard<T: std.Storable + std.Portable, I: std.Iter<T>>(mut sourc
     SentSome { count, discarded, unsent: move unsent }
 }
 
+/// How `send_latest` ended.
+@derive(Eq, Show)
+pub struct SentLatest<T> {
+    /// How many items were put into the channel.
+    pub count: u64,
+    /// How many of them were taken out again and discarded, to make room for a newer one.
+    pub discarded: u64,
+    /// As in `SentSome`.
+    pub unsent: Option<T>,
+}
+
+/// Pulls `source` and sends each item, and never waits for the consumer: if the channel is full,
+/// it takes the oldest item out, discards it and counts it. So the consumer finds the newest items,
+/// as many as the bound allows, in order. With a bound of 1 it always gets the latest one. Use it
+/// for a reading that a newer one replaces. `send_or_discard` keeps the oldest instead.
+///
+/// If the consumer takes an item at the same moment, one more than needed may be discarded, but never
+/// the newest. The consumer got `count - discarded` items, or finds them in the channel. If several producers
+/// share the channel, one may discard an item of another. Then this holds for their sums only.
+///
+/// It takes the channel and not a sink, because it reads from it too. Like `send_all`, it stops when
+/// the consumer closes the channel, and closes it when it returns, unless there is another sink. The
+/// item that was the oldest when the consumer closed the channel may be discarded and counted.
+pub fn send_latest<T: std.Storable + std.Portable, I: std.Iter<T>>(mut source: I, channel: std.sync.Channel<T>) -> SentLatest<T> {
+    let sink = channel.sink()
+    let count: u64 = 0
+    let discarded: u64 = 0
+    let unsent: Option<T> = .None
+    while move source.next() is .Some(item) {
+        let left = put_latest(channel, sink, move item, mut discarded)
+        if left.is_some() {
+            unsent = move left
+            break
+        }
+        count += 1
+    }
+    std.sync.Sink.release(move sink)
+    SentLatest { count, discarded, unsent: move unsent }
+}
+
+/// Puts one item in, and gives it back if the channel is closed.
+priv fn put_latest<T: std.Storable + std.Portable>(channel: std.sync.Channel<T>, sink: std.sync.Sink<T>, move item: T, mut discarded: u64) -> Option<T> {
+    let hand = move item
+    loop {
+        match move sink.try_send(move hand) {
+            .Ok(_) => { return .None }
+            .Err(.Closed { item }) => { return .Some(move item) }
+            .Err(.Full { item }) => { hand = move item }
+        }
+        // Empty if the consumer was faster.
+        if channel.try_recv().is_ok() { discarded += 1 }
+        continue()
+    }
+}
+
 /// How `send_each` or `send_by` ended.
 @derive(Eq, Show)
 pub struct SentEach<T> {

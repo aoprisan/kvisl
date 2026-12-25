@@ -46,11 +46,11 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 | Kind | Operators |
 |---|---|
 | Items | `dedup`, `distinct`, `scan`, `filter`, `take`, `take_while`, `take_last`, `skip`, `skip_while`, `skip_last`, `default_if_empty`, `until_error`, `recover`, `pairwise`, `window`, `batch`, `flatten` |
-| Time | `throttle`, `debounce`, `sample`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `take_before`, `skip_before`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
+| Time | `throttle`, `debounce`, `sample`, `batch_within`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `take_before`, `skip_before`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest`, `combine_latest` |
 | One result | `fold` |
-| Live | `take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
-| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_each`, `send_by` |
+| Live | `take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `batch_within_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
+| Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_latest`, `send_each`, `send_by`, `parallel` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
 - `dedup`, `distinct`, `filter`, `skip`, `skip_while`, `throttle`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
@@ -74,11 +74,13 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
   ```
 
   `clock` is a struct of yours that implements `kvisl.Clock`. Outside a pipeline, call `advance(now)` on the plain operator.
-- To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches.
+- To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches. If items may come slowly, use `batch_within(source, n, wait)`: it holds none for longer than `wait`.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
 - `send_or_discard` never waits for the consumer. If the channel is full it discards the item and counts it. Use it for a sensor that cannot be held back.
+- `send_latest` never waits either, but discards the oldest item in the channel instead. With a bound of 1 the consumer always gets the newest reading.
 - `send_each` gives every item to several consumers. The slowest one sets the pace, and one that closes its channel is left out.
 - `send_by` gives each item to one consumer, chosen by a key such as the sensor's number. Items with the same key stay in order.
+- `parallel(ahead)` runs slow work on several threads and gives the results in the order of the items, with at most `ahead` on their way. [Lesson 4](docs/tutorial/4-threads.md#slow-work-on-several-threads) shows how. If the order does not matter, let the workers read one shared channel and `send_all` into another, as below.
 - To merge several channels, start with `MergeAllByTimeSource.new()` or `MergeAllSource.new()` and `add` each `from_channel(ch)`. The list forms take only sources that borrow nothing.
 - Do not join the channels of one `send_by` again with `merge_all` or `merge_all_by_time`. The merge can wait for an empty channel while the producer waits for a full one. Use them for inputs that each have their own producer, or let a worker for each channel send into one shared channel, as below.
 
@@ -105,7 +107,7 @@ This is a sketch: `edges_tests.blood` has complete versions, one of them with `s
 
 ### Chains over a channel
 
-Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `quiet_by`, `sessions`, `window`, `batch`, `distinct`, `take_last`, `skip_last` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
+Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `quiet_by`, `sessions`, `window`, `batch`, `batch_within`, `distinct`, `take_last`, `skip_last` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
 
 ```blood
 let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND, 1000)
@@ -125,5 +127,28 @@ Or run those operators before the channel, on the producer's side, where plain c
 | dedup, average with `tumbling` | 58 to 59 µs | 39 to 45 µs |
 
 `tumbling` costs more because it stores each window's items. The machine was noisy, so measure on your own.
+
+Between two threads, a million numbers cost this much each (median of 5 runs, 4 cores):
+
+| Sent as | Bound | Time per item |
+|---|---:|---:|
+| Single items | 1 | 792 ns |
+| Single items | 16 | 109 ns |
+| Single items | 1024 | 71 ns |
+| Batches of 64 | 16 | 60 ns |
+| Batches of 256 | 16 | 24 ns |
+
+So avoid a bound of 1 unless you need it, and send tiny items in batches.
+
+`parallel(16)` on the same machine, time per item:
+
+| Work per item | Loop | 1 worker | 2 workers | 4 workers |
+|---|---:|---:|---:|---:|
+| Almost none | 0 µs | 2.2 µs | 1.3 µs | 0.9 µs |
+| 12 µs | 12 µs | 17 µs | 7.5 µs | 6.7 µs |
+| 124 µs | 124 µs | 134 µs | 64 µs | 38 µs |
+| 1.25 ms | 1250 µs | 1200 µs | 642 µs | 329 µs |
+
+It pays off for work of about 10 µs and more.
 
 The reasons behind the design are in `docs/adr`. See `PLAN.md` for what is done and what comes next.

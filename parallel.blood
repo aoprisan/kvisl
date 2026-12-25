@@ -1,0 +1,148 @@
+/// Slow work on several threads, with the results in the order of the items.
+///
+/// The caller brings the threads: one runs `feed`, some run `work`, and one pulls `results`.
+/// See docs/adr/0028-parallel.md.
+namespace kvisl
+
+/// An item and its place in the stream.
+priv struct Job<T> { number: u64, item: T }
+
+/// Runs a function over a stream on several threads. Made by `parallel`.
+///
+/// ```text
+/// let p = kvisl.parallel<Url, Page>(8)
+/// scope {
+///     let feeder = fork { p.feed(mut urls) }
+///     let one = fork { p.work({ (move url: Url) -> Page => fetch(move url) }) }
+///     let two = fork { p.work({ (move url: Url) -> Page => fetch(move url) }) }
+///     let pages = p.results()
+///     while move pages.next() is .Some(page) { ... }
+///     (join all three)
+/// }
+/// kvisl.Parallel.release(move p)
+/// ```
+pub struct Parallel<T, B> {
+    /// One for each item between `feed` and the consumer. `feed` puts one in and `results` takes
+    /// one out, so there are never more than `ahead`.
+    priv tickets: std.sync.Channel<bool>,
+    priv jobs: std.sync.Channel<Job<T>>,
+    /// Item `n` leaves its result in slot `n % ahead`. The tickets make sure that the slot is empty by
+    /// then. `.None` stands for the end of the stream.
+    priv slots: Vec<std.sync.Channel<Option<B>>>,
+}
+
+/// Work with at most `ahead` items on their way at any time, from the moment `feed` hands one over
+/// until the consumer has its result. That bounds the memory if one item takes long and the ones
+/// after it do not. Take at least the number of workers, or some of them have nothing to do.
+pub fn parallel<T: std.Storable + std.Portable, B: std.Storable + std.Portable>(ahead: u64) -> Parallel<T, B> requires ahead > 0 {
+    let slots = Vec.new_linear<std.sync.Channel<Option<B>>>()
+    for _ in 0..ahead { slots.push_linear(std.sync.Channel.new<Option<B>>(1)) }
+    Parallel { tickets: std.sync.Channel.new<bool>(ahead), jobs: std.sync.Channel.new<Job<T>>(ahead), slots: move slots }
+}
+
+/// Pulls `source` and hands its items to the workers. The next item is not asked for until this one
+/// is handed over, which waits while `ahead` items are on their way.
+///
+/// It returns when the source ends, or with `Stopped` after `stop` or when the task is cancelled. Call
+/// it once.
+pub fn Parallel.feed<T: std.Storable + std.Portable, B: std.Storable + std.Portable, I: std.Iter<T>>(p: Parallel<T, B>, mut source: I) -> Sent<T> {
+    // The workers go home when they have done what is there.
+    defer std.sync.Channel.close(p.jobs)
+    let count: u64 = 0
+    while move source.next() is .Some(item) {
+        if !p.tickets.send(true).is_ok() { return .Stopped { count, unsent: move item } }
+        match move p.jobs.send(Job { number: count, item: move item }) {
+            .Ok(_) => { count += 1 }
+            .Err(.Closed { item }) => { return .Stopped { count, unsent: (move item).item } }
+            .Err(.Full { item }) => { return .Stopped { count, unsent: (move item).item } }
+        }
+    }
+    if p.tickets.send(true).is_ok() {
+        let slots = p.slots.view_linear()
+        let _ = leave(slots[count % slots.len()], .None)
+    }
+    .All { count }
+}
+
+/// Makes the calling thread a worker: runs `f` on one item after another until there are no more, and
+/// says how many it did. Which worker gets which item depends on timing.
+///
+/// `f` may block and may use services such as the clock. If it can fail, let it give a `Result`, and
+/// put `until_error` after `results`. Without any worker the consumer waits forever.
+pub fn Parallel.work<T: std.Storable + std.Portable, B: std.Storable + std.Portable>(p: Parallel<T, B>, f: |move T| -> B from {}) -> u64 {
+    let slots = p.slots.view_linear()
+    let count: u64 = 0
+    while move p.next_job() is .Some(job) {
+        let Job { number, item } = move job
+        if !leave(slots[number % slots.len()], .Some(f(move item))) { break }
+        count += 1
+    }
+    count
+}
+
+priv fn Parallel.next_job<T: std.Storable + std.Portable, B: std.Storable + std.Portable>(p: Parallel<T, B>) -> Option<Job<T>> {
+    // After `stop` nobody wants the rest.
+    if p.tickets.is_closed() { return .None }
+    (try p.jobs.recv()).ok()
+}
+
+priv fn leave<B: std.Storable + std.Portable>(slot: std.sync.Channel<Option<B>>, move result: Option<B>) -> bool { slot.send(move result).is_ok() }
+
+/// Tells everybody to stop. A consumer that leaves before the end must call this, or `feed` and the
+/// workers wait forever.
+///
+/// Workers finish the item in hand. Items that were handed over and whose results were not pulled, at
+/// most `ahead`, are discarded.
+pub fn Parallel.stop<T: std.Storable + std.Portable, B: std.Storable + std.Portable>(p: Parallel<T, B>) {
+    std.sync.Channel.close(p.tickets)
+    std.sync.Channel.close(p.jobs)
+    let slots = p.slots.view_linear()
+    for i in 0..slots.len() { std.sync.Channel.close(slots[i]) }
+}
+
+/// Ends it, once all the threads are done. What was never pulled is discarded.
+pub fn Parallel.release<T: std.Storable + std.Portable, B: std.Storable + std.Portable>(move p: Parallel<T, B>) {
+    let Parallel { tickets, jobs, slots } = move p
+    std.sync.Channel.release(move tickets)
+    std.sync.Channel.release(move jobs)
+    slots.drain_with { move slot => std.sync.Channel.release(move slot) }
+}
+
+/// The results of a `Parallel`. Built by `Parallel.results`.
+pub struct ParallelSource<T, B> {
+    priv p: view Parallel<T, B>,
+    priv number: u64,
+    priv done: bool,
+}
+
+/// The results, in the order of the items: the first result belongs to the first item, whichever was
+/// done first. So one slow item holds up those behind it. If the order does not matter, let the
+/// workers share channels instead, as in the README.
+///
+/// `next` waits for the next result. After `stop` the source ends, perhaps after a few results that
+/// were ready. Call this once, and pull from one thread.
+pub fn Parallel.results<T: std.Storable + std.Portable, B: std.Storable + std.Portable>(p: Parallel<T, B>) -> ParallelSource<T, B> from { p } {
+    ParallelSource { p, number: 0, done: false }
+}
+
+impl<T: std.Storable + std.Portable, B: std.Storable + std.Portable> std.Iter<B> for ParallelSource<T, B> {
+    fn next(mut s: Self) -> Option<B> {
+        if s.done { return .None }
+        let result = s.p.take_result(s.number)
+        s.number += 1
+        if result.is_none() { s.done = true }
+        move result
+    }
+}
+
+priv fn Parallel.take_result<T: std.Storable + std.Portable, B: std.Storable + std.Portable>(p: Parallel<T, B>, number: u64) -> Option<B> {
+    let slots = p.slots.view_linear()
+    let result = pick_up(slots[number % slots.len()])
+    // Only now may another item use the slot.
+    if result.is_some() { let _ = p.tickets.try_recv() }
+    move result
+}
+
+priv fn pick_up<B: std.Storable + std.Portable>(slot: std.sync.Channel<Option<B>>) -> Option<B> {
+    match move (try slot.recv()) { .Ok(result) => move result, .Err(_) => .None }
+}

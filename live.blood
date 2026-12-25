@@ -1,5 +1,5 @@
 /// Time operators for a live source that may go quiet: `debounce_live`, `sample_live`,
-/// `tumbling_live`, `tumbling_fold_live`, `sessions_live`.
+/// `batch_within_live`, `tumbling_live`, `tumbling_fold_live`, `sessions_live`.
 ///
 /// Each takes a source of `Live<T>`, which says what time it is when no item comes, and gives the
 /// same as its namesake, only without waiting for the next item. The clock is read by
@@ -77,6 +77,32 @@ pub fn tumbling_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, widt
 
 impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Tumbled<T>> for TumblingLiveSource<T, I> {
     fn next(mut s: Self) -> Option<Tumbled<T>> {
+        while move s.source.next() is .Some(live) {
+            let out = match move live {
+                .Item { item } => s.op.offer(move item),
+                .Now { at } => s.op.advance(at),
+            }
+            if move out is .Some(x) { return .Some(move x) }
+        }
+        s.op.finish()
+    }
+}
+
+/// `BatchWithin` over a live source. Built by `batch_within_live`.
+pub struct BatchWithinLiveSource<T, I> {
+    pub op: BatchWithin<T>,
+    pub source: I,
+}
+
+/// `batch_within`, for a live source: a batch comes out as soon as `wait` is known to have passed.
+/// `from_channel_live` tells the time only when nothing came for its `wait_ns`, so an item may stay
+/// that much longer.
+pub fn batch_within_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, size: u64, wait: u64) -> BatchWithinLiveSource<T, I> requires size > 1 && wait > 0 {
+    BatchWithinLiveSource { op: BatchWithin.new(size, wait), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Vec<Stamped<T>>> for BatchWithinLiveSource<T, I> {
+    fn next(mut s: Self) -> Option<Vec<Stamped<T>>> {
         while move s.source.next() is .Some(live) {
             let out = match move live {
                 .Item { item } => s.op.offer(move item),

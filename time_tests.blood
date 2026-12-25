@@ -408,3 +408,48 @@ test "fold equals tumbling_fold with one window" {
         got == want
     }
 }
+
+test "batch_within ends a batch when it is full or old" {
+    let xs = stamps([(1, 1), (2, 2), (3, 3), (4, 4), (13, 5), (14, 6), (40, 7)])
+    let got = all(kvisl.batch_within(ListSource.new(move xs), 3, 10))
+    // 1 to 3 fill a batch. 14 comes 10 after 4, so it is too late for that one.
+    assert got == [stamps([(1, 1), (2, 2), (3, 3)]), stamps([(4, 4), (13, 5)]), stamps([(14, 6)]), stamps([(40, 7)])]
+    assert all(kvisl.batch_within(ListSource.new(stamps([])), 3, 10)).is_empty()
+}
+
+test "batch_within equals the list version, loses nothing and keeps its bounds" {
+    verify.property(seed: 61, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let size = 2 + t.pick(5)
+        let wait = 1 + t.pick(20)
+        let now = effective(xs)
+        let want: Vec<Vec<kvisl.Stamped<u64>>> = []
+        let i: u64 = 0
+        while i < xs.len() {
+            let first = now[i]
+            let part: Vec<kvisl.Stamped<u64>> = []
+            while i < xs.len() && now[i] - first < wait && part.len() < size {
+                part.push(xs[i])
+                i += 1
+            }
+            want.push(move part)
+        }
+        let got = all(kvisl.batch_within(ListSource.new(xs.clone()), size, wait))
+        // With all the time in the world it is `batch`.
+        got == want && all(kvisl.batch_within(ListSource.new(xs.clone()), size, std.u64.MAX)) == all(kvisl.batch(ListSource.new(xs.clone()), size))
+    }
+}
+
+test "advance ends an old batch early, but changes nothing else" {
+    let b: kvisl.BatchWithin<u64> = kvisl.BatchWithin.new(3, 10)
+    assert b.advance(3).is_none()
+    assert b.offer(kvisl.Stamped { at: 5, value: 1 }).is_none()
+    assert b.advance(14).is_none()
+    assert b.advance(15) == .Some(stamps([(5, 1)]))
+    assert b.advance(99).is_none()
+    // Counts as an item of 99.
+    assert b.offer(kvisl.Stamped { at: 6, value: 2 }).is_none()
+    assert b.advance(108).is_none()
+    assert b.finish() == .Some(stamps([(6, 2)]))
+    assert b.finish().is_none()
+}

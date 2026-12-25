@@ -1,0 +1,235 @@
+/// `send_latest`: a model of the producer that makes room for itself, and the real thing on threads.
+/// Like `model_tests.blood`, the model takes one channel operation as one step.
+namespace kvisl.tests
+
+@derive(Copy)
+priv enum Fault { None, DiscardsTheNew, TakesTheNewest, Uncounted, LeavesOpen }
+
+@derive(Copy)
+priv struct Latest { bound: u64, items: u64, fault: Fault }
+
+@derive(Copy, Eq, std.Hash)
+priv enum Maker { Pulling, Sending, MakingRoom, Stopped, Done }
+
+@derive(Eq, std.Hash)
+priv struct LatestState {
+    /// Reads to the end and never stops first.
+    patient: bool,
+    pulled: u64 = 0,
+    /// Item number `pulled - 1` is in hand, or given back.
+    held: bool = false,
+    count: u64 = 0,
+    discarded: u64 = 0,
+    queue: Vec<u64> = [],
+    got: Vec<u64> = [],
+    closed: bool = false,
+    maker: Maker = .Pulling,
+    reads: bool = true,
+}
+
+@derive(Copy, Eq, std.Hash)
+priv enum LatestAct { Pull, SourceEnds, TrySend, TakeOldest, Recv, RecvEnds, Close, Leave, Idle }
+
+priv fn latest_step(m: Latest, s: LatestState, a: LatestAct) -> Option<LatestState> {
+    let n = s.clone()
+    match a {
+        .Pull => {
+            if !(s.maker is .Pulling) || s.pulled == m.items { return .None }
+            n.pulled += 1
+            n.held = true
+            n.maker = .Sending
+        }
+        .SourceEnds => {
+            if !(s.maker is .Pulling) { return .None }
+            n.maker = .Done
+            if !(m.fault is .LeavesOpen) { n.closed = true }
+        }
+        .TrySend => {
+            if !(s.maker is .Sending) { return .None }
+            if s.closed {
+                n.maker = .Stopped
+            } else if s.queue.len() < m.bound {
+                n.queue.push(s.pulled - 1)
+                n.count += 1
+                n.held = false
+                n.maker = .Pulling
+            } else if m.fault is .DiscardsTheNew {
+                n.count += 1
+                n.discarded += 1
+                n.held = false
+                n.maker = .Pulling
+            } else {
+                n.maker = .MakingRoom
+            }
+        }
+        .TakeOldest => {
+            if !(s.maker is .MakingRoom) { return .None }
+            n.maker = .Sending
+            if !s.queue.is_empty() {
+                let last = s.queue.len() - 1
+                n.queue = if m.fault is .TakesTheNewest { s.queue.slice(0, last) } else { s.queue.slice(1, last + 1) }
+                if !(m.fault is .Uncounted) { n.discarded += 1 }
+            }
+        }
+        .Recv => {
+            if !s.reads || s.queue.is_empty() { return .None }
+            n.got.push(s.queue[0])
+            n.queue = s.queue.slice(1, s.queue.len())
+        }
+        .RecvEnds => {
+            if !s.reads || !s.closed || !s.queue.is_empty() { return .None }
+            n.reads = false
+        }
+        .Close => {
+            if !s.reads || s.patient || s.closed { return .None }
+            n.closed = true
+        }
+        .Leave => {
+            if !s.reads || s.patient { return .None }
+            n.reads = false
+            n.closed = true
+        }
+        .Idle => { if !(s.maker is .Done | .Stopped) || s.reads { return .None } }
+    }
+    .Some(move n)
+}
+
+impl verify.Model<LatestState, LatestAct> for Latest {
+    fn init(_m: Self, mut out: Vec<LatestState>) {
+        out.push(LatestState { patient: true })
+        out.push(LatestState { patient: false })
+    }
+
+    fn actions(m: Self, s: LatestState, mut out: Vec<LatestAct>) {
+        let every: Vec<LatestAct> = [.Pull, .SourceEnds, .TrySend, .TakeOldest, .Recv, .RecvEnds, .Close, .Leave, .Idle]
+        for a in every { if latest_step(m, s, a).is_some() { out.push(a) } }
+    }
+
+    fn step(m: Self, s: LatestState, a: LatestAct) -> Option<LatestState> { latest_step(m, s, a) }
+
+    fn check(m: Self, s: LatestState, mut broken: Vec<verify.FailureId>) {
+        if s.queue.len() > m.bound { broken.push(verify.FailureId.invariant("bound", .Custom("over the bound"))) }
+        let seen = s.got.clone()
+        for x in s.queue { seen.push(x) }
+        for i in 1..seen.len() {
+            if seen[i - 1] >= seen[i] { broken.push(verify.FailureId.invariant("order", .Custom("out of order"))) }
+        }
+        let held: u64 = if s.held { 1 } else { 0 }
+        if s.count + held != s.pulled || seen.len() + s.discarded != s.count {
+            broken.push(verify.FailureId.invariant("count", .Custom("an item is not accounted for")))
+        }
+        // The point of it all. An item goes only for a newer one, which is in hand while room is made.
+        if s.count > 0 && !s.held && (seen.is_empty() || seen[seen.len() - 1] != s.pulled - 1) {
+            broken.push(verify.FailureId.invariant("latest", .Custom("the newest item is gone")))
+        }
+        // While the older ones wait they are the newest of all that were sent.
+        if s.maker is .Pulling && !s.queue.is_empty() && s.queue[0] + s.queue.len() != s.pulled {
+            broken.push(verify.FailureId.invariant("latest", .Custom("an older item was kept")))
+        }
+    }
+}
+
+impl verify.Named<LatestAct> for Latest {
+    fn action_name(_m: Self, a: LatestAct) -> str {
+        match a {
+            .Pull => "pull",
+            .SourceEnds => "source ends",
+            .TrySend => "try send",
+            .TakeOldest => "take oldest",
+            .Recv => "recv",
+            .RecvEnds => "recv ends",
+            .Close => "close",
+            .Leave => "leave",
+            .Idle => "idle",
+        }
+    }
+}
+
+priv fn latest_proof(bound: u64, fault: Fault) -> verify.Proof<LatestAct> {
+    verify.spec<Latest, LatestState, LatestAct>(Latest { bound, items: 6, fault }).try_explore(.{ name: "latest", max_states: .Some(200_000), deadlock: true }).verdict
+}
+
+test "send_latest keeps the newest, counts the rest and never deadlocks" {
+    for bound in 1..=3 { latest_proof(bound, .None).assert_proved() }
+}
+
+test "the model catches a send_latest that keeps the wrong item, miscounts or leaves open" {
+    verify.breaks("discards the new", latest_proof(2, .DiscardsTheNew), op: .Some("latest")).assert_caught()
+    verify.breaks("takes the newest", latest_proof(2, .TakesTheNewest), op: .Some("latest")).assert_caught()
+    verify.breaks("uncounted", latest_proof(2, .Uncounted), op: .Some("count")).assert_caught()
+    verify.breaks("leaves open", latest_proof(2, .LeavesOpen), kind: .Some(.Deadlock)).assert_caught()
+}
+
+test "send_latest never waits, and the consumer finds the newest items" {
+    provide { std.tasks.PoolTasks } {
+        for bound in [1u64, 3, 20] {
+            let ch: std.sync.Channel<u64> = kvisl.channel(bound)
+            scope {
+                // Nobody reads yet.
+                let producer = fork {
+                    let source = std.iter.range(0, 10)
+                    kvisl.send_latest(mut source, ch)
+                }
+                let kept = std.num.min(bound, 10)
+                assert std.tasks.Task.join_ok(move producer) == kvisl.SentLatest { count: 10, discarded: 10 - kept, unsent: .None }
+                assert all(kvisl.from_channel(ch)) == [i for i in (10 - kept)..10]
+            }
+            std.sync.Channel.release(move ch)
+        }
+    }
+}
+
+test "send_latest accounts for every item while the consumer reads" {
+    provide { std.tasks.PoolTasks } {
+        for bound in [1u64, 2, 50] {
+            let ch: std.sync.Channel<u64> = kvisl.channel(bound)
+            scope {
+                let producer = fork {
+                    let source = std.iter.range(0, 20000)
+                    kvisl.send_latest(mut source, ch)
+                }
+                let got = all(kvisl.from_channel(ch))
+                let sent = std.tasks.Task.join_ok(move producer)
+                assert sent.count == 20000 && sent.unsent.is_none()
+                assert got.len() + sent.discarded == 20000
+                assert got[got.len() - 1] == 19999
+                for i in 1..got.len() { assert got[i - 1] < got[i] }
+            }
+            std.sync.Channel.release(move ch)
+        }
+    }
+}
+
+test "several send_latest producers account for every item together" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<u64> = kvisl.channel(2)
+        let guard = ch.sink()
+        scope {
+            let consumer = fork { all(kvisl.from_channel(ch)) }
+            let one = fork { let source = std.iter.range(0, 5000); kvisl.send_latest(mut source, ch) }
+            let two = fork { let source = std.iter.range(10000, 15000); kvisl.send_latest(mut source, ch) }
+            let a = std.tasks.Task.join_ok(move one)
+            let b = std.tasks.Task.join_ok(move two)
+            std.sync.Sink.release(move guard)
+            let got = std.tasks.Task.join_ok(move consumer)
+            assert a.count == 5000 && b.count == 5000
+            assert got.len() + a.discarded + b.discarded == 10000
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+
+test "send_latest stops when the consumer has left" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<u64> = kvisl.channel(3)
+        std.sync.Channel.close(ch)
+        scope {
+            let producer = fork {
+                let source = std.iter.range(0, 10)
+                kvisl.send_latest(mut source, ch)
+            }
+            assert std.tasks.Task.join_ok(move producer) == kvisl.SentLatest { count: 0, discarded: 0, unsent: .Some(0) }
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
