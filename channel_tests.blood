@@ -433,3 +433,42 @@ test "take_before and skip_before over channels, with an operator after them" {
         std.sync.Channel.release(move b)
     }
 }
+
+/// The number of items so far, and their sum.
+@derive(Copy)
+priv struct SumAndCount { count: u64 = 0, sum: u64 = 0 }
+
+impl kvisl.Step<kvisl.Stamped<u64>, (u64, u64)> for SumAndCount {
+    fn step(mut r: Self, move x: kvisl.Stamped<u64>) -> (u64, u64) {
+        r.count += 1
+        r.sum += x.value
+        (r.count, r.sum)
+    }
+}
+
+priv struct Odd {}
+
+impl kvisl.Route<kvisl.Stamped<u64>> for Odd {
+    fn key(mut _f: Self, item: kvisl.Stamped<u64>) -> u64 { item.value % 2 }
+}
+
+test "scan_by over a channel" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let source = kvisl.scan_by(kvisl.from_channel(a), 5, Odd {}, SumAndCount {})
+        assert all(move source) == all(kvisl.scan_by(ListSource.new(at_times()), 5, Odd {}, SumAndCount {}))
+        std.sync.Channel.release(move a)
+    }
+}
+
+test "limit over a channel, and scan_by after it as a literal" {
+    provide { std.tasks.PoolTasks } {
+        let a: std.sync.Channel<kvisl.Stamped<u64>> = filled(at_times())
+        let few = kvisl.limit(kvisl.from_channel(a), 2, 10)
+        let op = kvisl.ScanBy.new(5, Odd {}, SumAndCount {})
+        let source: kvisl.ScanBySource<kvisl.Stamped<u64>, SumAndCount, Odd, kvisl.LimitSource<u64, kvisl.ChannelSource<kvisl.Stamped<u64>>>> = kvisl.ScanBySource { op: move op, source: move few }
+        // Kept are 1, 2, 3, 4 and 6: 16 comes less than 10 after 13 and 15.
+        assert all(move source) == [(1, 1), (1, 2), (2, 4), (2, 6), (3, 12)]
+        std.sync.Channel.release(move a)
+    }
+}

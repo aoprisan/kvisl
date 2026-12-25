@@ -108,17 +108,17 @@ pub struct KeyedQuietTime {
     pub until: Option<u64>,
 }
 
-priv struct Watched { key: u64, since: u64, told: bool }
+priv struct Watched { since: u64, told: bool }
 
 /// What both sources hold.
 priv struct Watch<R> {
     limit: u64,
-    max_keys: u64,
     route: R,
     clock: Watermark = Watermark {},
     now: u64 = 0,
-    /// The key that has been silent for longest comes first.
-    keys: Vec<Watched> = [],
+    keys: Recent,
+    /// What is known about each key.
+    watched: Vec<Watched> = [],
     /// The quiet time that the last item ended, until it comes out.
     ended: Option<KeyedQuietTime> = .None,
     forgotten: u64 = 0,
@@ -127,31 +127,34 @@ priv struct Watch<R> {
 priv fn watch_put<T: std.Storable, R: Route<Stamped<T>>>(mut w: Watch<R>, move item: Stamped<T>) {
     w.now = seen(mut w.clock, item.at)
     let key = w.route.key(item)
-    for i in 0..w.keys.len() {
-        if w.keys[i].key == key {
-            let since = w.keys[i].since
+    let fresh = Watched { since: w.now, told: false }
+    match recent_see(mut w.keys, key) {
+        .Known { at } => {
+            let since = w.watched[at].since
             if w.now - since >= w.limit { w.ended = .Some(KeyedQuietTime { key, since, until: .Some(w.now) }) }
-            let _ = try w.keys.remove(i)
-            break
+            w.watched[at] = fresh
+        }
+        .Added { .. } => { w.watched.push(fresh) }
+        .Instead { at } => {
+            w.watched[at] = fresh
+            w.forgotten += 1
         }
     }
-    if w.keys.len() == w.max_keys {
-        let _ = try w.keys.remove(0)
-        w.forgotten += 1
-    }
-    w.keys.push(Watched { key, since: w.now, told: false })
 }
 
 /// The next thing to report about what has been seen so far.
 priv fn watch_next<R>(mut w: Watch<R>) -> Option<KeyedQuietTime> {
     if w.ended.is_some() { return std.mem.take(mut w.ended) }
-    for k in mut w.keys {
+    let at = w.keys.first
+    while at != NOWHERE {
+        let since = w.watched[at].since
         // The keys after this one were seen later.
-        if w.now - k.since < w.limit { return .None }
-        if !k.told {
-            k.told = true
-            return .Some(KeyedQuietTime { key: k.key, since: k.since, until: .None })
+        if w.now - since < w.limit { return .None }
+        if !w.watched[at].told {
+            w.watched[at].told = true
+            return .Some(KeyedQuietTime { key: w.keys.seats[at].key, since, until: .None })
         }
+        at = w.keys.seats[at].after
     }
     .None
 }
@@ -177,7 +180,7 @@ pub struct QuietBySource<T, R, I> {
 /// silent for longest and does not report on it until it comes again. `forgotten` says how often
 /// that happened. A key that never gave an item is not known at all.
 pub fn quiet_by<T: std.Storable, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>>(move source: I, limit: u64, max_keys: u64, move route: R) -> QuietBySource<T, R, I> requires limit > 0 && max_keys > 0 {
-    QuietBySource { source: move source, watch: Watch { limit, max_keys, route: move route } }
+    QuietBySource { source: move source, watch: Watch { limit, keys: recent(max_keys), route: move route } }
 }
 
 /// How often a key was forgotten to make room for another. If this is not 0, `max_keys` is too
@@ -203,7 +206,7 @@ pub struct QuietByLiveSource<T, R, I> {
 
 /// `quiet_by`, for a live source: it also reports when all keys are silent.
 pub fn quiet_by_live<T: std.Storable, R: Route<Stamped<T>>, I: std.Iter<Live<T>>>(move source: I, limit: u64, max_keys: u64, move route: R) -> QuietByLiveSource<T, R, I> requires limit > 0 && max_keys > 0 {
-    QuietByLiveSource { source: move source, watch: Watch { limit, max_keys, route: move route } }
+    QuietByLiveSource { source: move source, watch: Watch { limit, keys: recent(max_keys), route: move route } }
 }
 
 /// As for `QuietBySource`.

@@ -1,0 +1,73 @@
+/// The keys that an operator remembers, in the order in which they were last seen. For `changes_by`,
+/// `scan_by` and `quiet_by`. See docs/adr/0029-many-keys.md.
+namespace kvisl
+
+/// Stands for "no place" in the links below.
+priv const NOWHERE: u64 = 18446744073709551615
+
+priv struct Seat { key: u64, before: u64, after: u64 }
+
+/// At most `max` keys, each in a place that it keeps until it is forgotten. What belongs to a key is
+/// up to the operator, which holds it in a list of its own under the same place. Every step takes the
+/// same time, however many keys there are.
+priv struct Recent {
+    max: u64,
+    /// Linked from the key that has been silent for longest to the latest one.
+    seats: Vec<Seat> = [],
+    places: Map<u64, u64>,
+    first: u64 = NOWHERE,
+    last: u64 = NOWHERE,
+}
+
+/// Where a key is now.
+@derive(Copy, Eq)
+priv enum Place {
+    /// It was there already.
+    Known { at: u64 },
+    /// It got a new place at the end of the list.
+    Added { at: u64 },
+    /// It took the place of the key that had been silent for longest.
+    Instead { at: u64 },
+}
+
+priv fn recent(max: u64) -> Recent { Recent { max, places: Map.new() } }
+
+priv fn recent_unlink(mut r: Recent, at: u64) {
+    let before = r.seats[at].before
+    let after = r.seats[at].after
+    if before == NOWHERE { r.first = after } else { r.seats[before].after = after }
+    if after == NOWHERE { r.last = before } else { r.seats[after].before = before }
+}
+
+priv fn recent_link(mut r: Recent, at: u64) {
+    r.seats[at].before = r.last
+    r.seats[at].after = NOWHERE
+    if r.last == NOWHERE { r.first = at } else { r.seats[r.last].after = at }
+    r.last = at
+}
+
+/// `key` was just seen. If there is no room for it, the one that has been silent for longest goes.
+priv fn recent_see(mut r: Recent, key: u64) -> Place {
+    let known = r.places.get(key) ?? NOWHERE
+    if known != NOWHERE {
+        if known != r.last {
+            recent_unlink(mut r, known)
+            recent_link(mut r, known)
+        }
+        return .Known(known)
+    }
+    let at = r.seats.len()
+    if at < r.max {
+        r.seats.push(Seat { key, before: NOWHERE, after: NOWHERE })
+        recent_link(mut r, at)
+        r.places.insert(key, at)
+        return .Added(at)
+    }
+    at = r.first
+    recent_unlink(mut r, at)
+    let _ = r.places.remove(r.seats[at].key)
+    r.seats[at].key = key
+    recent_link(mut r, at)
+    r.places.insert(key, at)
+    .Instead(at)
+}

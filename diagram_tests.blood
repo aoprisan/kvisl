@@ -98,6 +98,17 @@ impl kvisl.Route<kvisl.Stamped<u64>> for Sensor {
     fn key(mut _f: Self, item: kvisl.Stamped<u64>) -> u64 { item.value / 10 }
 }
 
+/// The sum of the last digits so far.
+@derive(Copy)
+struct Digits { sum: u64 = 0 }
+
+impl kvisl.Step<kvisl.Stamped<u64>, u64> for Digits {
+    fn step(mut f: Self, move x: kvisl.Stamped<u64>) -> u64 {
+        f.sum += x.value % 10
+        f.sum
+    }
+}
+
 /// Goes on with a second source after the first error, then gives up.
 struct Backup { next: Option<Line<std.Result<u64, str>>> }
 
@@ -250,6 +261,14 @@ test "picture: throttle" {
     assert out == ["1:1", "18:4", "33:6"]
 }
 
+test "picture: limit" {
+    let source = timed([(1, 1), (3, 2), (5, 3), (12, 4), (24, 5), (26, 6), (28, 7)], 40)
+    let s = kvisl.limit(move source, 2, 10)
+    let out: Vec<str> = []
+    while s.next() is .Some(x) { out.push("${s.source.now}:${x.value}") }
+    assert out == ["1:1", "3:2", "12:4", "24:5", "26:6"]
+}
+
 test "picture: debounce" {
     let source = timed([(1, 1), (4, 2), (7, 3), (18, 4), (21, 5), (33, 6)], 40)
     let s = kvisl.debounce(move source, 10)
@@ -337,6 +356,14 @@ test "picture: skip_before" {
     let out: Vec<str> = []
     while s.next() is .Some(x) { out.push("${s.source.now}:${x.value}") }
     assert out == ["7:3", "18:4", "21:5", "33:6"]
+}
+
+test "picture: scan_by" {
+    let source = timed([(2, 11), (7, 21), (12, 12), (17, 13), (22, 24), (27, 11)], 40)
+    let s = kvisl.scan_by(move source, 5, Sensor {}, Digits {})
+    let out: Vec<str> = []
+    while s.next() is .Some(x) { out.push("${s.source.now}:${x}") }
+    assert out == ["2:1", "7:1", "12:3", "17:6", "22:5", "27:7"]
 }
 
 test "picture: changes_by" {
