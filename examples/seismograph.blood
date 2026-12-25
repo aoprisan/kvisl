@@ -1,0 +1,398 @@
+/// A seismograph for your keyboard.
+///
+/// Type, and three pipelines watch at once: how fast you are, each burst of typing, and each time
+/// you stop to think. When you are done, the same three functions read the recording. They find
+/// the same things, in a few milliseconds, because time comes with each item and nobody asks a clock.
+///
+///     blood run --release kvisl_examples.seismograph.main            and type, Esc ends it
+///     blood run --release kvisl_examples.seismograph.main -- demo    somebody else types
+///
+/// It keeps when a key came and what kind it was, never which one.
+///
+/// keyboard ─▶ keys ─▶ send_each ─┬▶ hopping_fold_live ─┐
+///                                ├▶ sessions_live     ─┼▶ found ─▶ screen
+///                                └▶ quiet_live        ─┘
+namespace kvisl_examples.seismograph
+
+/// Everything here counts in milliseconds.
+const NS_PER_MS: u64 = 1000000
+/// The speed is measured this often, over the last second.
+const TICK: u64 = 100
+const SECOND: u64 = 1000
+/// A pause this long ends a burst.
+const PAUSE: u64 = 1000
+/// Silence this long is worth a word.
+const LONG: u64 = 3000
+
+@derive(Copy, Eq, Show)
+enum Key {
+    Letter,
+    /// Space, tab or return: the end of a word.
+    Gap,
+    /// Something was wrong.
+    Erase,
+    /// The end of the recording, so that the last silence has an end too.
+    End,
+}
+
+/// What the pipelines find.
+@derive(Copy, Eq, Show)
+enum Found {
+    /// `keys` in the second from `at`.
+    Speed { at: u64, keys: u64 },
+    Burst { from: u64, until: u64, keys: u64, words: u64, erased: u64 },
+    /// No key since `since`. `until` is `.None` while it lasts.
+    Silence { since: u64, until: Option<u64> },
+}
+
+// The three pipelines. They do not know whether the keys are live or recorded.
+
+@derive(Copy)
+struct CountKeys { n: u64 = 0 }
+
+impl kvisl.Fold<kvisl.Stamped<Key>, u64> for CountKeys {
+    fn add(mut c: Self, move k: kvisl.Stamped<Key>) { if k.value != .End { c.n += 1 } }
+    fn finish(mut c: Self) -> u64 { std.mem.replace(mut c.n, 0) }
+}
+
+fn speed<I: std.Iter<kvisl.Live<Key>>>(move keys: I, tell: |Found| -> ()) {
+    let seconds = kvisl.hopping_fold_live(move keys, SECOND, TICK, CountKeys {})
+    while seconds.next() is .Some(s) { tell(.Speed { at: s.at, keys: s.value }) }
+}
+
+fn bursts<I: std.Iter<kvisl.Live<Key>>>(move keys: I, tell: |Found| -> ()) {
+    // A burst of more than 1000 keys comes in parts.
+    let sessions = kvisl.sessions_live(move keys, PAUSE, 1000)
+    while move sessions.next() is .Some(s) { if burst(s.items) is .Some(b) { tell(b) } }
+}
+
+fn burst(keys: Vec<kvisl.Stamped<Key>>) -> Option<Found> {
+    let count: u64 = 0
+    let words: u64 = 0
+    let erased: u64 = 0
+    let until = keys[0].at
+    let in_word = false
+    for k in keys {
+        if k.value == .End { continue }
+        until = k.at
+        count += 1
+        if k.value == .Erase { erased += 1 }
+        if k.value == .Letter && !in_word { words += 1 }
+        in_word = k.value == .Letter || (in_word && k.value == .Erase)
+    }
+    if count == 0 { .None } else { .Some(.Burst { from: keys[0].at, until, keys: count, words, erased }) }
+}
+
+fn silences<I: std.Iter<kvisl.Live<Key>>>(move keys: I, tell: |Found| -> ()) {
+    let quiet = kvisl.quiet_live(move keys, LONG)
+    while quiet.next() is .Some(q) { tell(.Silence { since: q.since, until: q.until }) }
+}
+
+// Live and recorded keys.
+
+/// Milliseconds since `start`, on the clock that the keys are stamped with.
+struct Watch { start: u64 }
+
+fn Watch.now(w: Watch) -> u64 { (std.sync.wait_clock_ns() - w.start) / NS_PER_MS }
+
+/// Tells the live operators the time while no key comes.
+struct Behind { start: u64 }
+
+impl kvisl.Clock for Behind {
+    /// A little behind, so that a key on its way through the channels is never late.
+    fn now(mut b: Self) -> u64 {
+        let now = Watch.now(Watch { start: b.start })
+        if now > 50 { now - 50 } else { 0 }
+    }
+}
+
+struct Recording { keys: Vec<kvisl.Stamped<Key>>, next: u64 = 0 }
+
+impl std.Iter<kvisl.Live<Key>> for Recording {
+    fn next(mut r: Self) -> Option<kvisl.Live<Key>> {
+        if r.next == r.keys.len() { return .None }
+        r.next += 1
+        .Some(.Item { item: r.keys[r.next - 1] })
+    }
+}
+
+/// Everything that the three pipelines find in a recording.
+fn replay(keys: Vec<kvisl.Stamped<Key>>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    speed(Recording { keys: keys.clone() }, { (f: Found) -> () => out.push(f) })
+    bursts(Recording { keys: keys.clone() }, { (f: Found) -> () => out.push(f) })
+    silences(Recording { keys: keys.clone() }, { (f: Found) -> () => out.push(f) })
+    out
+}
+
+/// What was found live, in the order of [[replay]]: each pipeline keeps its own order, but the three
+/// arrive mixed. The word that a silence goes on is only for those who are there.
+fn sorted_out(found: Vec<Found>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for f in found { if f is .Speed { .. } { out.push(f) } }
+    for f in found { if f is .Burst { .. } { out.push(f) } }
+    for f in found { if f is .Silence { until: .Some(_), .. } { out.push(f) } }
+    out
+}
+
+/// Runs the pipelines over `keys` until it closes. `show` is called with the time whenever something
+/// was found, and at least every 50 ms.
+fn observe(keys: std.sync.Channel<kvisl.Stamped<Key>>, start: u64, show: |u64, Option<Found>| -> ()) needs { std.tasks.Tasks } {
+    let a: std.sync.Channel<kvisl.Stamped<Key>> = kvisl.channel(16)
+    let b: std.sync.Channel<kvisl.Stamped<Key>> = kvisl.channel(16)
+    let c: std.sync.Channel<kvisl.Stamped<Key>> = kvisl.channel(16)
+    let found: std.sync.Channel<Found> = kvisl.channel(16)
+    // The last pipeline to end closes `found`.
+    let running = std.sync.Atomic.new(3u64)
+    scope {
+        let split = fork {
+            let sinks = Vec.new_linear<std.sync.Sink<kvisl.Stamped<Key>>>()
+            sinks.push_linear(a.sink())
+            sinks.push_linear(b.sink())
+            sinks.push_linear(c.sink())
+            let source = kvisl.from_channel(keys)
+            let _ = kvisl.send_each(mut source, move sinks)
+        }
+        let one = fork {
+            let live = kvisl.from_channel_live(a, 20 * NS_PER_MS, Behind { start })
+            speed(move live, { (f: Found) -> () => let _ = found.send(f) })
+            if running.fetch_sub(1, .SeqCst) == 1 { found.close() }
+        }
+        let two = fork {
+            let live = kvisl.from_channel_live(b, 20 * NS_PER_MS, Behind { start })
+            bursts(move live, { (f: Found) -> () => let _ = found.send(f) })
+            if running.fetch_sub(1, .SeqCst) == 1 { found.close() }
+        }
+        let three = fork {
+            let live = kvisl.from_channel_live(c, 20 * NS_PER_MS, Behind { start })
+            silences(move live, { (f: Found) -> () => let _ = found.send(f) })
+            if running.fetch_sub(1, .SeqCst) == 1 { found.close() }
+        }
+        let watch = Watch { start }
+        loop {
+            match move found.recv_timeout(50 * NS_PER_MS) {
+                .Ok(f) => show(watch.now(), .Some(f)),
+                .Err(why) => { if why is .Closed { break }; show(watch.now(), .None) },
+            }
+            continue()
+        }
+        std.tasks.Task.join_ok(move split)
+        std.tasks.Task.join_ok(move one)
+        std.tasks.Task.join_ok(move two)
+        std.tasks.Task.join_ok(move three)
+    }
+    std.sync.Channel.release(move a)
+    std.sync.Channel.release(move b)
+    std.sync.Channel.release(move c)
+    std.sync.Channel.release(move found)
+    let _ = std.sync.Atomic.into_inner(move running)
+}
+
+// The screen.
+
+const COLUMNS: u64 = 72
+const ROWS: u64 = 7
+/// Keys per second that reach the top.
+const TOP: u64 = 14
+
+struct Panel {
+    /// The keys in the second that ended at each tick, as far as they still show.
+    trace: Vec<(u64, u64)> = [],
+    last: Option<Found> = .None,
+    quiet: Option<u64> = .None,
+    longest: u64 = 0,
+}
+
+fn Panel.note(mut p: Panel, f: Found) {
+    match f {
+        .Speed { at, keys } => {
+            p.trace.push(((at + SECOND) / TICK, keys))
+            if p.trace.len() > COLUMNS + 20 { let _ = try p.trace.remove(0) }
+        },
+        .Burst { .. } => { p.last = .Some(f) },
+        .Silence { since, until: .None } => { p.quiet = .Some(since) },
+        .Silence { since, until: .Some(end) } => {
+            p.quiet = .None
+            p.longest = std.num.max(p.longest, end - since)
+        },
+    }
+}
+
+/// The keys at each of the ticks that show, the latest last.
+fn Panel.heights(p: Panel, now: u64) -> Vec<u64> {
+    let out: Vec<u64> = [0 for _ in 0..COLUMNS]
+    // What ended in the last 200 ms may still be on its way.
+    let right = now / TICK
+    for (tick, keys) in p.trace {
+        let back = if right >= tick + 2 { right - tick - 2 } else { COLUMNS }
+        if back < COLUMNS { out[COLUMNS - 1 - back] = keys }
+    }
+    out
+}
+
+fn tenths(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100}" }
+
+fn Panel.draw(p: Panel, now: u64) -> str {
+    let steps: [str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let heights = p.heights(now)
+    let out: str = ""
+    for row in 0..ROWS {
+        let floor = (ROWS - 1 - row) * 8
+        out.push("  \x1b[38;5;73m")
+        for keys in heights {
+            let eighths = std.num.min(keys, TOP) * ROWS * 8 / TOP
+            if eighths > floor { out.push(steps[std.num.min(eighths - floor, 8) - 1]) }
+            else { out.push(if row == ROWS - 1 { "▁" } else { " " }) }
+        }
+        out.push("\x1b[0m\x1b[K\n")
+    }
+    // Five characters are a word, as usual.
+    let sum: u64 = 0
+    for i in COLUMNS - 50..COLUMNS { sum += heights[i] }
+    out.push("\n  speed    ${sum * 60 / 5 / 50} words a minute, over the last 5 seconds\x1b[K\n")
+    if p.last is .Some(.Burst { from, until, keys, words, erased }) {
+        out.push("  burst    $words words with $keys keys in ${tenths(until - from)} s, $erased of them to erase\x1b[K\n")
+    } else {
+        out.push("  burst    \x1b[K\n")
+    }
+    if p.quiet is .Some(since) {
+        out.push("  silence  \x1b[38;5;215mfor ${tenths(std.num.max(now, since) - since)} s now\x1b[0m\x1b[K\n")
+    } else if p.longest > 0 {
+        out.push("  silence  ${tenths(p.longest)} s was the longest\x1b[K\n")
+    } else {
+        out.push("  silence  \x1b[K\n")
+    }
+    out
+}
+
+// The keyboard.
+
+fn say(text: str) needs { std.sys.Stdio } {
+    // A closed terminal is no reason to stop.
+    let _ = try std.sys.Stdio.write_out(text)
+}
+
+/// Runs `stty` on the terminal. `.None` if there is none.
+fn stty(how: str) -> Option<str> needs { std.sys.Process } {
+    let ask = std.sys.argv_command(["sh", "-c", "stty $how </dev/tty 2>/dev/null"])
+    ask.stdout = .Capture
+    try { .Some(std.sys.Process.run(ask)?.stdout) } catch { std.sys.IoError { .. } => .None, std.sys.Nonzero { .. } => .None }
+}
+
+/// The kinds of the keys in what the terminal sent. `.End` for Esc, Ctrl-C and Ctrl-D.
+fn kinds(bytes: [u8]) -> Vec<Key> {
+    // An arrow or a function key sends Esc and more at once.
+    if bytes.len() > 1 && bytes[0] == 27 { return [] }
+    let out: Vec<Key> = []
+    for b in bytes {
+        if b == 27 || b == 3 || b == 4 { out.push(.End); return out }
+        if b == 32 || b == 9 || b == 10 || b == 13 { out.push(.Gap) }
+        else if b == 8 || b == 127 { out.push(.Erase) }
+        // Not the later bytes of a character that has several.
+        else if b > 32 && (b < 128 || b >= 192) { out.push(.Letter) }
+    }
+    out
+}
+
+/// Sends each key with its time until the end, closes `keys`, and gives back all of them.
+fn listen(keys: std.sync.Channel<kvisl.Stamped<Key>>, start: u64) -> Vec<kvisl.Stamped<Key>> needs { std.sys.Stdio } {
+    let watch = Watch { start }
+    let all: Vec<kvisl.Stamped<Key>> = []
+    let buffer = std.bytes.Bytes.new()
+    let ended = false
+    while !ended {
+        buffer.clear()
+        let n = try { std.sys.Stdio.read_in(mut buffer)? } catch { std.sys.IoError { .. } => 0 }
+        let at = watch.now()
+        let new: Vec<Key> = if n == 0 { [.End] } else { kinds(buffer.view_of()) }
+        for value in new {
+            let k = kvisl.Stamped { at, value }
+            all.push(k)
+            let _ = keys.send(k)
+            if value == .End { ended = true }
+        }
+    }
+    keys.close()
+    all
+}
+
+/// Someone who types well, gets stuck, thinks, and finishes with a sprint.
+fn demo() -> Vec<kvisl.Stamped<Key>> {
+    let out: Vec<kvisl.Stamped<Key>> = []
+    let at: u64 = 600
+    let lines: [(str, u64, u64); 5] = [
+        ("the river splits and ", 110, 200),
+        ("joims<<<oins again ", 130, 1300),
+        ("one key at a time", 170, 3900),
+        ("then all of it comes at once and no stopping it ", 70, 500),
+        ("done", 150, 600),
+    ]
+    let i: u64 = 0
+    for (text, pace, rest) in lines {
+        for c in text.chars() {
+            let value: Key = if c == 32 { .Gap } else if c == 60 { .Erase } else { .Letter }
+            out.push(kvisl.Stamped { at, value })
+            // Nobody is that even.
+            i += 1
+            at += pace * (70 + i * 37 % 61) / 100
+        }
+        at += rest
+    }
+    out.push(kvisl.Stamped { at, value: .End })
+    out
+}
+
+/// Sends each key when its time has come.
+fn act(keys: std.sync.Channel<kvisl.Stamped<Key>>, start: u64) -> Vec<kvisl.Stamped<Key>> needs { std.sys.Clock } {
+    let watch = Watch { start }
+    let all: Vec<kvisl.Stamped<Key>> = []
+    for k in demo() {
+        let now = watch.now()
+        if k.at > now { std.sys.Clock.sleep(std.time.nanos((k.at - now) * NS_PER_MS)) }
+        // The time at which it really comes, as with a keyboard.
+        let k = kvisl.Stamped { at: watch.now(), value: k.value }
+        all.push(k)
+        let _ = keys.send(k)
+    }
+    keys.close()
+    all
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let acting = args.len() == 1 && args[0] == "demo"
+    if !acting && !args.is_empty() { say("usage: seismograph [demo]\n"); return 2 }
+    let before: Option<str> = if acting { .None } else { stty("-g") }
+    if !acting {
+        if before is .None { say("There is no keyboard here. Try: seismograph demo\n"); return 1 }
+        // Each key at once, unseen, and Ctrl-C as a key, so that the terminal is always put back.
+        let _ = stty("-icanon -echo -isig min 1 time 0")
+    }
+    say("\x1b[2J\x1b[H${if acting { "  Somebody is typing." } else { "  Type something. Esc ends it." }}\n\n")
+    let found: Vec<Found> = []
+    let start = std.sync.wait_clock_ns()
+    let recorded = provide { std.tasks.PoolTasks } {
+        let keys: std.sync.Channel<kvisl.Stamped<Key>> = kvisl.channel(16)
+        let recorded = scope {
+            let typist = fork { if acting { act(keys, start) } else { listen(keys, start) } }
+            let panel = Panel {}
+            observe(keys, start, { (now: u64, f: Option<Found>) -> () =>
+                if f is .Some(f) { panel.note(f); found.push(f) }
+                say("\x1b[3;1H${panel.draw(now)}")
+            })
+            std.tasks.Task.join_ok(move typist)
+        }
+        std.sync.Channel.release(move keys)
+        recorded
+    }
+    if move before is .Some(how) { let _ = stty(how.trim()) }
+
+    let from = std.sync.wait_clock_ns()
+    let again = replay(recorded)
+    let took = (std.sync.wait_clock_ns() - from) / 1000
+    let same = again == sorted_out(found)
+    let long = recorded[recorded.len() - 1].at
+    say("\n  ${recorded.len() - 1} keys in ${tenths(long)} s, ${again.len()} findings.\n")
+    say(if same { "  Read again from the recording: the same, in $took µs.\n" } else { "  Read again from the recording: NOT the same.\n" })
+    if same { 0 } else { 1 }
+}

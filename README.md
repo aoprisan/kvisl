@@ -23,6 +23,19 @@ just ci      # check and test
 
 ![debounce gives the last item of a burst](docs/img/debounce.svg)
 
+## Try it: a seismograph for your keyboard
+
+![A curve of typing speed, with bursts and silences below it](docs/img/seismograph.gif)
+
+```sh
+just seismograph        # you type, Esc ends it
+just seismograph demo   # somebody else types
+```
+
+Three pipelines watch your keys at once: `hopping_fold_live` measures the speed, `sessions_live` finds the bursts, and `quiet_live` notices that you have stopped while you are still thinking. At the end the same functions read the recording and find the same things in microseconds, because the time comes with each key.
+
+It keeps when a key came and whether it was a letter, a space or a correction, never which key it was. It needs a Unix terminal. The program is [`examples/seismograph.blood`](examples/seismograph.blood).
+
 ## Example
 
 A sensor sends a reading every second, often twice. Drop the repeats, average each minute, and say when the average crosses a limit:
