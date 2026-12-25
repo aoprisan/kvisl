@@ -453,3 +453,34 @@ test "advance ends an old batch early, but changes nothing else" {
     assert b.finish() == .Some(stamps([(6, 2)]))
     assert b.finish().is_none()
 }
+
+test "limit lets a burst through up to its count" {
+    let xs = stamps([(1, 1), (2, 2), (3, 3), (10, 4), (11, 5), (12, 6), (13, 7)])
+    let s = kvisl.limit(ListSource.new(move xs), 2, 10)
+    let got: Vec<kvisl.Stamped<u64>> = []
+    while s.next() is .Some(x) { got.push(x) }
+    // 10 comes only 9 after 1. 11 and 12 come 10 after 1 and 2.
+    assert got == stamps([(1, 1), (2, 2), (11, 5), (12, 6)])
+    assert s.op.discarded() == 3
+}
+
+test "limit never gives more than its count in any stretch, and discards only then" {
+    verify.property(seed: 83, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let count = 1 + t.pick(4)
+        let per = 1 + t.pick(15)
+        let want: Vec<kvisl.Stamped<u64>> = []
+        let kept: Vec<u64> = []
+        for i in 0..xs.len() {
+            let recent: u64 = 0
+            for at in kept { if now[i] - at < per { recent += 1 } }
+            if recent < count { kept.push(now[i]); want.push(xs[i]) }
+        }
+        let s = kvisl.limit(ListSource.new(xs.clone()), count, per)
+        let got: Vec<kvisl.Stamped<u64>> = []
+        while s.next() is .Some(x) { got.push(x) }
+        got == want && s.op.discarded() == xs.len() - got.len()
+            && all(kvisl.limit(ListSource.new(xs.clone()), 1, per)) == all(kvisl.throttle(ListSource.new(xs.clone()), per))
+    }
+}

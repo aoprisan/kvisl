@@ -123,7 +123,7 @@ test "quiet_by keeps its bound and counts the keys it forgets" {
     assert s.next() == .Some(key_quiet(1, 4, .None))
     assert s.next().is_none()
     assert s.forgotten() == 2
-    assert s.watch.keys.len() == 2
+    assert s.watch.watched.len() == 2
 }
 
 test "quiet_by_live ends the same quiet times, and misses no notice" {

@@ -1,4 +1,4 @@
-/// Operators over items that carry their own time: `Throttle`, `Debounce`, `Sample`, `BatchWithin`,
+/// Operators over items that carry their own time: `Throttle`, `Limit`, `Debounce`, `Sample`, `BatchWithin`,
 /// `Tumbling`, `TumblingFold`, `Sessions`, and the source `reorder`.
 ///
 /// None of them reads a clock. Time moves only when an item arrives, so an operator that is
@@ -61,6 +61,64 @@ pub fn throttle<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, every:
 }
 
 impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ThrottleSource<T, I> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        while move s.source.next() is .Some(item) {
+            if move s.op.offer(move item) is .Some(out) { return .Some(move out) }
+        }
+        .None
+    }
+}
+
+/// Keeps at most `count` items in any stretch of length `per`, and discards the others.
+pub struct Limit {
+    priv count: u64,
+    priv per: u64,
+    priv clock: Watermark,
+    /// When the last `count` kept items came. Once it is full, `next` is the oldest.
+    priv kept: Vec<u64>,
+    priv next: u64,
+    priv discarded: u64,
+}
+
+pub fn Limit.new(count: u64, per: u64) -> Limit requires count > 0 && per > 0 {
+    Limit { count, per, clock: Watermark {}, kept: [], next: 0, discarded: 0 }
+}
+
+pub fn Limit.offer<T: std.Storable>(mut l: Limit, move item: Stamped<T>) -> Option<Stamped<T>> {
+    let now = seen(mut l.clock, item.at)
+    if l.kept.len() < l.count {
+        l.kept.push(now)
+        return .Some(move item)
+    }
+    if now - l.kept[l.next] < l.per {
+        l.discarded += 1
+        return .None
+    }
+    l.kept[l.next] = now
+    l.next = (l.next + 1) % l.count
+    .Some(move item)
+}
+
+/// Always `.None`: `Limit` holds nothing back.
+pub fn Limit.finish<T: std.Storable>(mut _l: Limit) -> Option<Stamped<T>> { .None }
+
+/// How many items it has discarded so far.
+pub fn Limit.discarded(l: Limit) -> u64 { l.discarded }
+
+/// `Limit` over a source. Built by `limit`.
+pub struct LimitSource<T, I> {
+    pub op: Limit,
+    pub source: I,
+}
+
+/// `source` with at most `count` items in any stretch of length `per`, for a receiver that takes no
+/// more. Short bursts pass whole. The others are discarded, and `op.discarded()` counts them. With a
+/// `count` of 1 it is `throttle`. It remembers `count` times.
+pub fn limit<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, count: u64, per: u64) -> LimitSource<T, I> requires count > 0 && per > 0 {
+    LimitSource { op: Limit.new(count, per), source: move source }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for LimitSource<T, I> {
     fn next(mut s: Self) -> Option<Stamped<T>> {
         while move s.source.next() is .Some(item) {
             if move s.op.offer(move item) is .Some(out) { return .Some(move out) }

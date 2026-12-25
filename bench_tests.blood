@@ -147,6 +147,44 @@ pub fn bench_averages_by_hand(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
+/// Many sensors that report in turn. Every other round brings the same values as the one before.
+struct Plant { at: u64 = 0, end: u64 }
+
+impl std.Iter<kvisl.Stamped<u64>> for Plant {
+    fn next(mut s: Self) -> Option<kvisl.Stamped<u64>> {
+        if s.at == s.end { return .None }
+        s.at += 1
+        let round = (s.at - 1) / KEYS
+        .Some(kvisl.Stamped { at: round, value: (s.at - 1) % KEYS + round / 2 * KEYS })
+    }
+}
+
+const KEYS: u64 = 1000
+
+struct ByKey {}
+
+impl kvisl.Route<kvisl.Stamped<u64>> for ByKey {
+    fn key(mut _r: Self, item: kvisl.Stamped<u64>) -> u64 { item.value % KEYS }
+}
+
+pub fn bench_fold_by_1000_keys(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let s = kvisl.tumbling_fold_by(Plant { end: ITEMS.black_box() }, 5, KEYS, ByKey {}, Average {})
+        while s.next() is .Some(x) { acc = acc.wrapping_add(x.value) }
+    }
+    acc
+}
+
+pub fn bench_changes_by_1000_keys(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let s = kvisl.changes_by(Plant { end: ITEMS.black_box() }, KEYS, ByKey {})
+        while s.next() is .Some(x) { acc = acc.wrapping_add(x.value) }
+    }
+    acc
+}
+
 test "each pipeline gives what its hand-written loop gives" {
     for n in [0u64, 1, 2, 15, 16, 17, 119, 120, 121, 5000] {
         assert chain(n) == chain_by_hand(n)

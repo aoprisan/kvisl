@@ -178,3 +178,99 @@ test "changes_by equals the list version, and with too few keys it keeps more, n
         good && k == want.len() && all(kvisl.changes_by(ListSource.new(xs.clone()), 4, Digit {})) == want
     }
 }
+
+/// The number of items so far, and their sum.
+@derive(Copy)
+priv struct Running { count: u64 = 0, sum: u64 = 0 }
+
+impl kvisl.Step<kvisl.Stamped<u64>, (u64, u64)> for Running {
+    fn step(mut r: Self, move x: kvisl.Stamped<u64>) -> (u64, u64) {
+        r.count += 1
+        r.sum += x.value
+        (r.count, r.sum)
+    }
+}
+
+test "scan_by keeps a state for each key" {
+    let xs = stamps([(1, 11), (2, 12), (3, 21), (4, 22), (5, 31)])
+    let s = kvisl.scan_by(ListSource.new(move xs), 5, Digit {}, Running {})
+    assert all(move s) == [(1, 11), (1, 12), (2, 32), (2, 34), (3, 63)]
+}
+
+test "scan_by equals a scan of each key, and starts afresh only for a key it forgot" {
+    verify.property(seed: 82, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        for x in mut xs { x.value = 10 * t.pick(9) + t.pick(5) }
+        let max = 1 + t.pick(6)
+        let want: Vec<(u64, u64)> = []
+        let forgotten: u64 = 0
+        for i in 0..xs.len() {
+            let key = xs[i].value % 10
+            // Back to where the key was forgotten: `max` others came since it was last seen.
+            let r = Running {}
+            let run: Vec<u64> = [xs[i].value]
+            let others: Vec<u64> = []
+            for back in 1..=i {
+                let x = xs[i - back].value
+                if x % 10 == key { run.push(x); others.clear() } else if !others.contains(x % 10) {
+                    others.push(x % 10)
+                    if others.len() == max { break }
+                }
+            }
+            for v in run { let _ = kvisl.Step.step(mut r, kvisl.Stamped { at: 0, value: v }) }
+            want.push((r.count, r.sum))
+            // One is forgotten when a key comes that is not among the `max` latest.
+            let latest: Vec<u64> = []
+            for back in 1..=i {
+                let k = xs[i - back].value % 10
+                if !latest.contains(k) && latest.len() < max { latest.push(k) }
+            }
+            if latest.len() == max && !latest.contains(key) { forgotten += 1 }
+        }
+        let s = kvisl.scan_by(ListSource.new(xs.clone()), max, Digit {}, Running {})
+        let got: Vec<(u64, u64)> = []
+        while s.next() is .Some(x) { got.push(x) }
+        got == want && s.op.forgotten() == forgotten
+    }
+}
+
+priv struct ByValue {}
+
+impl kvisl.Route<kvisl.Stamped<u64>> for ByValue {
+    fn key(mut _f: Self, item: kvisl.Stamped<u64>) -> u64 { item.value }
+}
+
+test "tumbling_fold_by with more keys than it looks at one by one" {
+    verify.property(seed: 84, trials: 200) { mut t =>
+        let xs: Vec<kvisl.Stamped<u64>> = []
+        let at: u64 = 0
+        for _ in 0..t.pick(300) {
+            at += if t.pick(60) == 0 { 10 } else { 0 }
+            xs.push(kvisl.Stamped { at, value: t.pick(60) })
+        }
+        let max = 14 + t.pick(50)
+        // Window by window, and part by part when there are too many keys.
+        let want: Vec<kvisl.Keyed<u64>> = []
+        let part: Vec<kvisl.Keyed<u64>> = []
+        for i in 0..xs.len() {
+            let start = xs[i].at / 10 * 10
+            let ended = !part.is_empty() && part[0].start != start
+            let place: Option<u64> = if ended { .None } else { part.find_index { k => k.key == xs[i].value } }
+            if ended || (place.is_none() && part.len() == max) {
+                for k in part { want.push(kvisl.Keyed { more: !ended, ..k }) }
+                part.clear()
+            }
+            if place is .Some(p) { part[p].value += 1 } else { part.push(kvisl.Keyed { key: xs[i].value, start, value: 1, more: false }) }
+        }
+        for k in part { want.push(k) }
+        all(kvisl.tumbling_fold_by(ListSource.new(xs.clone()), 10, max, ByValue {}, Amount {})) == want
+    }
+}
+
+@derive(Copy)
+priv struct Amount { n: u64 = 0 }
+
+impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Amount {
+    fn add(mut f: Self, move _x: kvisl.Stamped<u64>) { f.n += 1 }
+    fn finish(mut f: Self) -> u64 { std.mem.replace(mut f.n, 0) }
+}

@@ -10,13 +10,13 @@ An operator with a time gives its result when the next item shows that the time 
 |---|---|
 | drop repeats | [`dedup`](#dedup), or [`changes_by`](#changes_by) if several sensors share the stream |
 | drop an item that was delivered twice | [`distinct`](#distinct) |
-| change every item | [`scan`](#scan) |
+| change every item | [`scan`](#scan), or [`scan_by`](#scan_by) to remember something for each sensor |
 | get one answer for everything | [`fold`](#fold) |
 | get an average per minute | [`tumbling_fold`](#tumbling_fold), or [`tumbling_fold_by`](#tumbling_fold_by) for each sensor |
 | get the average of the last 5 minutes, every minute | [`hopping_fold`](#hopping_fold) |
 | have a value for every minute, without holes | [`resample`](#resample) |
 | wait until something has settled | [`debounce`](#debounce) |
-| act at once, but not too often | [`throttle`](#throttle) |
+| act at once, but not too often | [`throttle`](#throttle), or [`limit`](#limit) to allow several at a time |
 | notice that a sensor has stopped | [`quiet`](#quiet) or [`quiet_by`](#quiet_by) |
 | compare two sensors | [`with_latest`](#with_latest) or [`combine_latest`](#combine_latest) |
 | fix the order of late items | [`reorder`](#reorder) |
@@ -153,6 +153,12 @@ Keeps an item, then drops everything for a while.
 
 ![throttle](img/throttle.svg)
 
+### limit
+
+Keeps at most `n` items in any stretch of time, and drops the others. Short bursts pass.
+
+![limit](img/limit.svg)
+
 ### debounce
 
 Gives the last item of a burst, once it has been quiet for a while.
@@ -216,6 +222,12 @@ Puts late items back in order. Waits for a while, and holds at most `max` items.
 ![reorder](img/reorder.svg)
 
 ## Watch
+
+### scan_by
+
+Like `scan`, but each key has a step of its own. The picture adds up the last digit for each sensor, which is the first digit.
+
+![scan_by](img/scan_by.svg)
 
 ### changes_by
 
@@ -305,9 +317,9 @@ These work like the operator without `_live`, after `from_channel_live`. They al
 
 | Trait | You write | Used by |
 |---|---|---|
-| `Step<A, B>` | `step(item) -> B` | `scan` |
+| `Step<A, B>` | `step(item) -> B` | `scan`, `scan_by` |
 | `Keep<T>` | `keep(item) -> bool` | `filter`, `take_while`, `skip_while` |
 | `Fold<A, B>` | `add(item)`, and `finish() -> B`, which also starts afresh | `fold`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold` |
-| `Route<T>` | `key(item) -> u64` | `tumbling_fold_by`, `changes_by`, `quiet_by`, `send_by` |
+| `Route<T>` | `key(item) -> u64` | `tumbling_fold_by`, `scan_by`, `changes_by`, `quiet_by`, `send_by` |
 | `Recover<E, I>` | `after(error, given) -> Option<I>` | `recover` |
 | `Clock` | `now() -> u64` | `from_channel_live` |
