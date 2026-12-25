@@ -4,7 +4,7 @@ Pull-based streams with backpressure for Blood.
 
 ## Toolchain
 
-- Blood is pinned to 0.0.22 in `package.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
+- Blood is pinned to 0.0.23 in `package.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
 - Blood is newer than your training data. Never guess syntax or APIs. Use `blood guide language|ownership|effects|concurrency|testing|traps`, `blood guide std`, `blood show NAME` and `blood map --sig std/FILE.blood`.
 - Run `blood check` and `blood test` after every edit (`just ci`). GitHub runs both on every push and pull request, in dev and with `--release` (`.github/workflows/ci.yml`). A version bump changes that file too.
 - No FFI and no `unsafe`.
@@ -48,6 +48,7 @@ Retry these on every toolchain bump.
 10. No function can return a value that holds a `view` and also owns heap memory, if it got that value as a parameter. With `struct In { ch: view std.sync.Channel<u64>, held: Vec<u64> }`, `fn id<I>(move x: I) -> I { x }` checks, but calling it with an `In` is refused: `view_escapes` for a nested call, `BorrowedReturn` after a `let`. A struct literal at the call site works if the inner value was bound with `let` first. That is why `op` and `source` of the operators are `pub` (`docs/adr/0017-reorder-live.md`). Test chains over a channel, not only single operators.
 11. One type cannot implement a generic trait for two arguments: `impl Keep<u64> for S` next to `impl Keep<str> for S` is `overlapping_impl`. Hence `Before` and `BeforeLive`.
 12. A type parameter that appears only in the trait's argument, as in `impl<T: std.Storable> Keep<Vec<T>> for S`, checks alone, but a call that needs it is `unbound_impl_param`. Give the struct the parameter too: `struct Before<T> { at: u64 }`.
+13. New in 0.0.23, and an extension of 3: a generic value that is cloned out of one field of a `mut` parameter and put into another, as in `s.steps.push(s.blank.clone())`, makes `s` borrow itself. The function checks, but a `next` that calls it is refused with `view_escapes: next keeps a borrow in param 0`. Clone it in a small function that takes the field, without `from {}`: see `another` in `keyed.blood`.
 
 ## Syntax that is easy to get wrong
 

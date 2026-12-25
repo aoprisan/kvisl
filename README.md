@@ -8,7 +8,7 @@ The name: From Icelandic kvísl, a branch or fork of a river.
 
 **[Tutorial](docs/README.md)** · **[Operators, with pictures](docs/operators.md)**
 
-To use it in your project, with Blood 0.0.22:
+To use it in your project, with Blood 0.0.23:
 
 ```sh
 blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --branch=main
@@ -17,7 +17,7 @@ blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --branch=main
 To work on kvisl itself:
 
 ```sh
-just setup   # install Blood 0.0.22
+just setup   # install Blood 0.0.23
 just ci      # check and test
 ```
 
@@ -109,7 +109,7 @@ This is a sketch: `edges_tests.blood` has complete versions, one of them with `s
 
 ### Chains over a channel
 
-Blood 0.0.22 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `scan_by`, `limit`, `quiet_by`, `sessions`, `window`, `batch`, `batch_within`, `distinct`, `take_last`, `skip_last` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
+Blood 0.0.23 cannot wrap a source in a function call if that source reads from a channel and holds a list or text. `reorder`, `tumbling`, `tumbling_fold_by`, `hopping_fold`, `changes_by`, `scan_by`, `limit`, `quiet_by`, `sessions`, `window`, `batch`, `batch_within`, `distinct`, `take_last`, `skip_last` and `flatten` hold lists. Bind such a source with `let`, and write the next operator as a literal:
 
 ```blood
 let ordered = kvisl.reorder_live(kvisl.from_channel_live(ch, 100_000_000, clock), 5 * SECOND, 1000)

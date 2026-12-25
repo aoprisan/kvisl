@@ -19,6 +19,9 @@ pub struct Keyed<B> {
 
 priv struct Group<F> { key: u64, f: F }
 
+/// A function of its own because of compiler finding 13 in CLAUDE.md.
+priv fn another<F: std.Storable + std.Clone>(blank: F) -> F { blank.clone() }
+
 /// What both sources hold.
 priv struct Groups<F, R> {
     width: u64,
@@ -80,7 +83,7 @@ priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + st
     }
     // Full. If the window has just ended, `open` is empty and this does not happen.
     if g.open.len() == g.max_keys { groups_close(mut g, true) }
-    let f = g.blank.clone()
+    let f = another(g.blank)
     f.add(move item)
     g.open.push(Group { key, f: move f })
     let now = g.open.len()
@@ -236,8 +239,8 @@ pub fn ScanBy.offer<A: std.Storable, B: std.Storable, F: Step<A, B> + std.Storab
     let key = s.route.key(item)
     let at = match recent_see(mut s.keys, key) {
         .Known { at } => at,
-        .Added { at } => { s.steps.push(s.blank.clone()); at }
-        .Instead { at } => { s.steps[at] = s.blank.clone(); s.forgotten += 1; at }
+        .Added { at } => { s.steps.push(another(s.blank)); at }
+        .Instead { at } => { s.steps[at] = another(s.blank); s.forgotten += 1; at }
     }
     .Some(s.steps[at].step(move item))
 }
