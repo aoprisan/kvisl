@@ -1,0 +1,61 @@
+/// What waits has to end when its task scope is cancelled. On real threads, as the simulated scheduler never says that
+/// a scope was cancelled. The ticks have such a test in `ticks_tests.blood`.
+namespace kvisl.tests
+
+priv const HOUR: u64 = 3600 * 1000 * 1000 * 1000
+
+priv struct Threads {}
+
+impl kvisl.Clock for Threads {
+    fn now(mut _t: Self) -> u64 { std.sync.wait_clock_ns() }
+}
+
+priv struct Zeros {}
+
+impl std.Iter<u64> for Zeros {
+    fn next(mut _z: Self) -> Option<u64> { .Some(0) }
+}
+
+priv fn look_live(ch: std.sync.Channel<kvisl.Stamped<u64>>, wait_ns: u64) {
+    let live = kvisl.from_channel_live(ch, wait_ns, Threads {})
+    while live.next().is_some() { }
+}
+
+/// Runs until its scope is cancelled: sources that wait for ever, one that looks up every millisecond, a sender without
+/// a reader, and `parallel` over an endless source.
+priv fn all_that_waits(empty: std.sync.Channel<u64>, full: std.sync.Channel<u64>, stamped: std.sync.Channel<kvisl.Stamped<u64>>, p: kvisl.Parallel<u64, u64>) needs { std.tasks.Tasks } {
+    scope {
+        let one = fork { let s = kvisl.from_channel(empty); while s.next().is_some() { } }
+        let two = fork { look_live(stamped, HOUR) }
+        let three = fork { look_live(stamped, 1000 * 1000) }
+        let four = fork { let zeros = Zeros {}; let _ = kvisl.send_all(mut zeros, full.sink()) }
+        let five = fork { let zeros = Zeros {}; let _ = p.feed(mut zeros) }
+        let six = fork { let _ = p.work({ (move x: u64) -> u64 => x + 1 }) }
+        let seven = fork { let results = p.results(); while results.next().is_some() { } }
+        pause(std.time.millis(30))
+        std.tasks.Task.cancel(move one)
+        std.tasks.Task.cancel(move two)
+        std.tasks.Task.cancel(move three)
+        std.tasks.Task.cancel(move four)
+        std.tasks.Task.cancel(move five)
+        std.tasks.Task.cancel(move six)
+        std.tasks.Task.cancel(move seven)
+    }
+}
+
+@timeout(ms: 20000)
+test "cancelling the scope ends sources, senders and parallel work, on real threads" {
+    provide { std.tasks.PoolTasks } {
+        let from = std.sync.wait_clock_ns()
+        let empty: std.sync.Channel<u64> = kvisl.channel(1)
+        let full: std.sync.Channel<u64> = kvisl.channel(1)
+        let stamped: std.sync.Channel<kvisl.Stamped<u64>> = kvisl.channel(1)
+        let p = kvisl.parallel<u64, u64>(4)
+        all_that_waits(empty, full, stamped, p)
+        assert std.sync.wait_clock_ns() - from < HOUR / 360
+        kvisl.Parallel.release(move p)
+        std.sync.Channel.release(move empty)
+        std.sync.Channel.release(move full)
+        std.sync.Channel.release(move stamped)
+    }
+}

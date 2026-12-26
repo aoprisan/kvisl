@@ -6,7 +6,8 @@ Pull-based streams with backpressure for Blood.
 
 - Blood is pinned to 0.0.23 in `workspace.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
 - Blood is newer than your training data. Never guess syntax or APIs. Use `blood guide language|ownership|effects|concurrency|testing|traps`, `blood guide std`, `blood show NAME` and `blood map --sig std/FILE.blood`.
-- Run `blood check` and `blood test` after every edit (`just ci`). GitHub runs both on every push and pull request, in dev and with `--release --skip-tag vm` (`.github/workflows/ci.yml`): tests tagged `vm` use the simulated scheduler and are refused natively. A version bump changes that file too.
+- Run `blood check` and `blood test` after every edit (`just ci`). GitHub runs both on every push and pull request, in dev and with `--release --skip-tag vm` (`.github/workflows/ci.yml`): tests tagged `vm` use the simulated scheduler and are refused natively. The sanitizers run there as well, and `nightly.yml` runs `just deep`. A version bump changes `.github/actions/blood/action.yml` too.
+- `just deep` runs the property and seeded tests on new input. A seed that fails there is a finding: repeat it with the same numbers.
 - No FFI and no `unsafe`.
 
 ## Ways of working
@@ -30,6 +31,7 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 - Operators are pure. They never read a clock: time-based ones take the time with each item, so tests need no sleeping. A live source brings the time in as a value (`Live`, `docs/adr/0013-live-pipelines.md`), read from the caller's `Clock` at the edge. `every` is the one source that also waits (`docs/adr/0033-every.md`).
 - Threads meet streams only at the edges, through a bounded `std.sync.Channel`.
 - Errors are values in the stream or a `fails` row on the edge. Never drop an item silently: if an operator can discard, its name and docs say so.
+- What waits ends when its task scope is cancelled (`cancel_tests.blood`, on real threads: the VM never reports a cancelled scope).
 - State the ordering guarantee of every operator that has more than one input.
 
 ## Compiler findings (0.0.23)

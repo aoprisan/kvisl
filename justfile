@@ -29,4 +29,13 @@ docs:
 check-docs:
     python3 docs/build.py --check
 
+# The property and seeded tests on input that nobody has tried yet
+deep times="30":
+    tools/deep.py {{times}}
+
+# Memory errors, then data races; needs clang's runtime (libclang-rt-18-dev on Ubuntu)
+sanitize:
+    blood test --asan --skip-tag vm
+    blood test --tsan --skip-tag vm
+
 ci: check test check-docs

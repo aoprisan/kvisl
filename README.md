@@ -6,6 +6,10 @@ Pull-based streams with backpressure for Blood.
 
 The name: From Icelandic kvísl, a branch or fork of a river.
 
+**Status:** version 0.1, for Blood 0.0.23 only. The operators are meant to be complete and correct, and this is what is checked: each against a plain
+list version on random input, on every push also in release and with the address and thread sanitizers, and every night with thousands of inputs that
+nobody has tried. What we cannot give is a stable compiler underneath. How the version numbers work is in the [changelog](CHANGELOG.md).
+
 **[Tutorial](docs/README.md)** · **[Operators, with pictures](docs/operators.md)**
 
 To use it in your project, with Blood 0.0.23:

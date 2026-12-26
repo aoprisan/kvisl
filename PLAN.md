@@ -42,5 +42,6 @@ Milestones 1 to 7 are done.
 36. **Blood 0.0.23.** Done. Chains over a channel need a `let` for each step and no more literals. `chain_tests.blood` compares them with the same chains over lists.
 37. **Ticks.** Done. `every` gives a tick at even times and waits for it. Late ones come as one, with a count. `Ticks` is the pure part. Checked with a property test against a list version, in virtual time, and with threads.
 38. **Ticks in your own unit.** Done. `every_in` is `every` with the period and the times in a unit of the caller's, ADR 33.
+39. **Fit for daily use.** Done. A test that everything that waits ends with its scope, sanitizers in CI, `just deep` every night with new input, a changelog.
 
 Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
