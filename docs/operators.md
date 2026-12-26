@@ -19,11 +19,22 @@ An operator with a time gives its result when the next item shows that the time 
 | act at once, but not too often | [`throttle`](#throttle), or [`limit`](#limit) to allow several at a time |
 | notice that a sensor has stopped | [`quiet`](#quiet) or [`quiet_by`](#quiet_by) |
 | compare two sensors | [`with_latest`](#with_latest) or [`combine_latest`](#combine_latest) |
+| do something every second | [`every`](#every) |
 | fix the order of late items | [`reorder`](#reorder) |
 | try again after an error | [`recover`](#recover) |
 | pass many small items between threads quickly | [`batch_within`](#batch_within), then [`flatten`](#flatten) |
 | do slow work on several threads | [`parallel`](tutorial/4-threads.md#slow-work-on-several-threads) |
 | pass items between threads | [the edges](#threads) |
+
+## Where items come from
+
+A source is any `std.Iter`, so a list or a struct of yours will do. For channels, see [Threads](#threads).
+
+### every
+
+Gives a tick every `period_ns` nanoseconds, and waits for it. If you ask late, one tick comes, with the number of those you missed. In the picture nobody asks between 20 and 47, so the tick of 40 also stands for that of 30. `Ticks` has the same rules without the waiting.
+
+![every](img/every.svg)
 
 ## Pick, drop, change
 
@@ -322,4 +333,4 @@ These work like the operator without `_live`, after `from_channel_live`. They al
 | `Fold<A, B>` | `add(item)`, and `finish() -> B`, which also starts afresh | `fold`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold` |
 | `Route<T>` | `key(item) -> u64` | `tumbling_fold_by`, `scan_by`, `changes_by`, `quiet_by`, `send_by` |
 | `Recover<E, I>` | `after(error, given) -> Option<I>` | `recover` |
-| `Clock` | `now() -> u64` | `from_channel_live` |
+| `Clock` | `now() -> u64` | `from_channel_live`, `every` |

@@ -1,0 +1,102 @@
+/// Ticks at even times: `every`, a source that waits, and `Ticks`, the same rules without the waiting.
+namespace kvisl
+
+/// What `every` gives, with the time of the tick around it.
+@derive(Copy, Eq, Show)
+pub struct Tick {
+    /// How many ticks right before this one were left out, because nobody asked in time.
+    pub missed: u64,
+}
+
+/// Ticks on a grid: `period`, twice `period` and so on after `start`. It never reads a clock: say
+/// what time it is with `advance`. The unit is the caller's.
+@derive(Copy, Eq, Show)
+pub struct Ticks {
+    priv period: u64,
+    /// The next tick that has not come out. `.None` if it would be past the largest time.
+    priv due: Option<u64>,
+}
+
+pub fn Ticks.new(start: u64, period: u64) -> Ticks requires period > 0 {
+    Ticks { period, due: after(start, period) }
+}
+
+/// `at + period`, unless there is no such time.
+priv fn after(at: u64, period: u64) -> Option<u64> {
+    if period > std.u64.MAX - at { .None } else { .Some(at + period) }
+}
+
+/// When the next tick is due. `.None` if there will be none.
+pub fn Ticks.due(t: Ticks) -> Option<u64> { t.due }
+
+/// A tick if one is due at `now`. If several are, only the newest comes out, with the number of the
+/// others, so there is never a burst. The next one is due at the next time on the grid.
+///
+/// If time goes back, nothing is due until it has caught up.
+pub fn Ticks.advance(mut t: Ticks, now: u64) -> Option<Stamped<Tick>> {
+    let .Some(due) = t.due else { return .None }
+    if now < due { return .None }
+    let missed = (now - due) / t.period
+    // At most `now`, so this cannot overflow.
+    let at = due + missed * t.period
+    t.due = after(at, t.period)
+    .Some(Stamped { at, value: Tick { missed } })
+}
+
+/// Gives a tick at even times. Built by `every`.
+pub struct EverySource<C> {
+    priv period_ns: u64,
+    priv clock: C,
+    /// `.None` until the first tick has been asked for.
+    priv ticks: Option<Ticks>,
+}
+
+/// A tick every `period_ns` nanoseconds: the first one period after `next` was first called, and
+/// the others on that grid, however late one is taken. `at` is the time on the grid.
+///
+/// Nothing runs between two calls of `next`, which waits until a tick is due. If you ask late, you
+/// get one tick at once: the newest that is due, with the number of those before it that were left
+/// out. So a slow consumer gets fewer ticks and never a burst, and nothing piles up.
+///
+/// A tick is never early by `clock`, but can be late by any amount. This is not real-time.
+///
+/// `clock` must count nanoseconds, as this is a source that waits. It never ends by itself, only when
+/// the task that reads it is cancelled. Stop it with `take`, or let `send_all` stop when its channel is
+/// closed, which it notices at the next tick.
+///
+/// Do not `merge` it with a source that is not as even, as `merge` takes turns and waits for each. Send
+/// both into one channel instead.
+pub fn every<C: Clock + std.Storable>(period_ns: u64, move clock: C) -> EverySource<C> requires period_ns > 0 {
+    EverySource { period_ns, clock: move clock, ticks: .None }
+}
+
+impl<C: Clock + std.Storable> std.Iter<Stamped<Tick>> for EverySource<C> {
+    fn next(mut s: Self) -> Option<Stamped<Tick>> {
+        loop {
+            // A consumer that is always late never waits, and would not notice.
+            if std.tasks.scope_cancelled() { return .None }
+            let now = s.clock.now()
+            let ticks = s.ticks ?? Ticks.new(now, s.period_ns)
+            let out = ticks.advance(now)
+            s.ticks = .Some(ticks)
+            if out is .Some(_) { return out }
+            let .Some(due) = ticks.due() else { return .None }
+            if !pause(due - now) { return .None }
+            continue()
+        }
+    }
+}
+
+/// Waits for `ns` nanoseconds. False if the task was cancelled.
+///
+/// `next` cannot use `std.sys.Clock` or `std.tasks.sleep`, as a source may not need a service. A
+/// channel that nobody else has can wait without one.
+priv fn pause(ns: u64) -> bool {
+    let nobody: std.sync.Channel<bool> = channel(1)
+    let cancelled = match nobody.recv_timeout(ns) {
+        .Ok(_) => false,
+        .Err(why) => why is .Closed,
+    }
+    std.sync.Channel.release(move nobody)
+    !cancelled
+}

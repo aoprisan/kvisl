@@ -111,6 +111,42 @@ test "a channel that goes quiet" {
 
 In a program, the clock returns the real time, in the same unit as your items. The rest stays the same.
 
+## Something every second
+
+`every` is a source that waits. It gives a tick at even times, here every millisecond:
+
+```blood
+/// The clock of this machine, in nanoseconds.
+struct Machine {}
+
+impl kvisl.Clock for Machine {
+    fn now(mut _c: Self) -> u64 { std.sync.wait_clock_ns() }
+}
+
+test "something every millisecond" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<kvisl.Tick>> = kvisl.channel(1)
+        scope {
+            let producer = fork {
+                let ticks = kvisl.take(kvisl.every(1_000_000, Machine {}), 3)
+                kvisl.send_all(mut ticks, ch.sink())
+            }
+            let ticks = kvisl.from_channel(ch)
+            let count: u64 = 0
+            // Here you would read a sensor. `tick.at` is the time on the grid.
+            while ticks.next() is .Some(tick) { count += 1 + tick.value.missed }
+            assert count >= 3
+            assert std.tasks.Task.join_ok(move producer) == .All { count: 3 }
+        }
+        std.sync.Channel.release(move ch)
+    }
+}
+```
+
+Nothing runs while you do not ask. If you ask late, you get one tick with the number of those you `missed`, and never a burst. The next one is on the grid again, so the times do not drift.
+
+It never ends by itself. Here `take` ends it. Without that, `send_all` stops at the next tick after the consumer has closed the channel. To mix ticks with other items, let both producers send into the same channel. This is not real-time: a tick is never early, but can be late by any amount.
+
 ## Slow work on several threads
 
 `scan` handles one item at a time. If each takes long, let several workers share them. `parallel` has three sides: `feed` pulls the source, `work` runs your function, and `results` is a source again:

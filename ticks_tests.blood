@@ -1,0 +1,181 @@
+namespace kvisl.tests.ticks
+
+const MS: u64 = 1_000_000
+
+fn tick(at: u64, missed: u64) -> kvisl.Stamped<kvisl.Tick> { kvisl.Stamped { at, value: kvisl.Tick { missed } } }
+
+/// The clock that waiting goes by, so virtual on the VM.
+struct Waiting {}
+
+impl kvisl.Clock for Waiting {
+    fn now(mut _c: Self) -> u64 { std.sync.wait_clock_ns() }
+}
+
+test "a tick comes on the grid, and late ones come as one" {
+    let t = kvisl.Ticks.new(100, 10)
+    assert t.due() == .Some(110)
+    assert t.advance(100) == .None && t.advance(109) == .None
+    assert t.advance(110) == .Some(tick(110, 0))
+    assert t.advance(110) == .None
+    // 120 and 130 are left out. The next is still on the grid.
+    assert t.advance(147) == .Some(tick(140, 2))
+    assert t.due() == .Some(150)
+    // Time goes back.
+    assert t.advance(90) == .None && t.due() == .Some(150)
+    assert t.advance(150) == .Some(tick(150, 0))
+}
+
+test "ticks end where time does" {
+    let max = std.u64.MAX
+    let t = kvisl.Ticks.new(max - 15, 10)
+    assert t.advance(max) == .Some(tick(max - 5, 0))
+    assert t.due() == .None && t.advance(max) == .None
+    let never = kvisl.Ticks.new(1, max)
+    assert never.due() == .None && never.advance(max) == .None
+    let last = kvisl.Ticks.new(0, 1)
+    assert last.advance(max) == .Some(tick(max, max - 1))
+    assert last.due() == .None
+}
+
+test "it gives the newest of all times on the grid, and counts the others" (_seed: u64, start: u16, period: u8, steps: [u8; 40]) {
+    let every = period.to_u64() + 1
+    let from = start.to_u64()
+    let t = kvisl.Ticks.new(from, every)
+    let now = from
+    // The list version: every time on the grid that has not come out.
+    let open = from + every
+    for step in steps {
+        now += step.to_u64()
+        let passed: Vec<u64> = []
+        while open <= now { passed.push(open); open += every }
+        let want: Option<kvisl.Stamped<kvisl.Tick>> = if passed.is_empty() { .None } else { .Some(tick(passed[passed.len() - 1], passed.len() - 1)) }
+        assert t.advance(now) == want
+        assert t.due() == .Some(open)
+    }
+}
+
+@tag("vm")
+test "every waits for each tick, and a slow consumer gets one with a count" (seed: u64) {
+    std.tasks.fiber_seed(seed)
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let source = kvisl.every(10 * MS, Waiting {})
+        // The grid starts with the first `next`, not here.
+        std.sys.Clock.sleep(std.time.nanos(5 * MS))
+        let from = std.sys.Clock.now()
+        let seen: Vec<(u64, u64, u64)> = []
+        for work in [0u64, 3, 0, 27, 0, 10, 0] {
+            if source.next() is .Some(t) {
+                seen.push(((t.at - from) / MS, t.value.missed, (std.sys.Clock.now() - from) / MS))
+            }
+            std.sys.Clock.sleep(std.time.nanos(work * MS))
+        }
+        // The tick's time, how many were missed, and when it came.
+        assert seen == [(10, 0, 10), (20, 0, 20), (30, 0, 30), (40, 0, 40), (60, 1, 67), (70, 0, 70), (80, 0, 80)]
+    }
+}
+
+@tag("vm")
+test "a full channel holds the ticks back, and closing it ends them" (seed: u64) {
+    std.tasks.fiber_seed(seed)
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let ch: std.sync.Channel<kvisl.Stamped<kvisl.Tick>> = kvisl.channel(1)
+        let from = std.sys.Clock.now()
+        let (got, sent) = scope {
+            let producer = fork {
+                let source = kvisl.every(10 * MS, Waiting {})
+                kvisl.send_all(mut source, ch.sink())
+            }
+            std.sys.Clock.sleep(std.time.nanos(75 * MS))
+            let ticks = kvisl.from_channel(ch)
+            let got: Vec<(u64, u64)> = []
+            for _ in 0u64..4 { if ticks.next() is .Some(t) { got.push(((t.at - from) / MS, t.value.missed)) } }
+            std.sync.Channel.close(ch)
+            (got, std.tasks.Task.join_ok(move producer))
+        }
+        // One waited in the channel and one with the producer. The rest came as one.
+        assert got == [(10, 0), (20, 0), (70, 4), (80, 0)]
+        assert sent is .Stopped { count: 4, .. }
+        assert std.sys.Clock.now() - from <= 90 * MS
+        std.sync.Channel.release(move ch)
+    }
+}
+
+/// Takes 50 ticks and gives how many came early or beside the grid.
+fn astray() -> u64 {
+    let source = kvisl.take(kvisl.every(MS, Waiting {}), 50)
+    let last: Option<u64> = .None
+    let count: u64 = 0
+    let wrong: u64 = 0
+    while source.next() is .Some(t) {
+        if std.sync.wait_clock_ns() < t.at { wrong += 1 }
+        if last is .Some(before) { if t.at != before + (t.value.missed + 1) * MS { wrong += 1 } }
+        last = .Some(t.at)
+        count += 1
+    }
+    assert count == 50
+    wrong
+}
+
+test "no tick is early, and the grid does not drift, on real threads" {
+    provide { std.tasks.PoolTasks } {
+        // Without a `fork` this would run on the VM.
+        let wrong = scope {
+            let reader = fork { astray() }
+            std.tasks.Task.join_ok(move reader)
+        }
+        assert wrong == 0
+    }
+}
+
+@tag("vm")
+test "cancelling wakes a source that waits" (seed: u64) {
+    std.tasks.fiber_seed(seed)
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let from = std.sys.Clock.now()
+        let count = std.sync.Atomic.new(0u64)
+        scope {
+            let reader = fork {
+                // Bounded, so that a source that goes on fails the test and does not hang it.
+                let source = kvisl.take(kvisl.every(10 * MS, Waiting {}), 100)
+                while source.next() is .Some(_) { let _ = count.fetch_add(1, .Relaxed) }
+            }
+            std.sys.Clock.sleep(std.time.nanos(35 * MS))
+            std.tasks.Task.cancel(move reader)
+        }
+        assert std.sync.Atomic.into_inner(move count) == 3
+        assert std.sys.Clock.now() - from == 35 * MS
+    }
+}
+
+/// Keeps the thread busy.
+fn work_for(ns: u64) {
+    let until = std.sync.wait_clock_ns() + ns
+    while std.sync.wait_clock_ns() < until {}
+}
+
+/// Reads ticks until there are none, `work` nanoseconds apart. Gives how many came.
+fn drain(period: u64, work: u64) -> u64 {
+    let source = kvisl.every(period, Waiting {})
+    let count: u64 = 0
+    while source.next() is .Some(_) {
+        count += 1
+        work_for(work)
+    }
+    count
+}
+
+@timeout(ms: 20000)
+test "cancelling ends it, whether it waits or is always late, on real threads" {
+    provide { std.tasks.PoolTasks } {
+        let from = std.sync.wait_clock_ns()
+        scope {
+            let waits = fork { let _ = drain(3_600_000 * MS, 0) }
+            let late = fork { let _ = drain(1000, 100_000) }
+            work_for(20 * MS)
+            std.tasks.Task.cancel(move waits)
+            std.tasks.Task.cancel(move late)
+        }
+        // The next tick of the first is an hour away.
+        assert std.sync.wait_clock_ns() - from < 10_000 * MS
+    }
+}

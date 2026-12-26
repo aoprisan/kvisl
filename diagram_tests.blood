@@ -470,3 +470,23 @@ test "picture: combine_latest" {
     }
     assert out == ["7:1+7", "14:2+7", "20:2+8", "24:2+9", "29:3+9"]
 }
+
+/// Says the times of its line, one after the other.
+impl kvisl.Clock for Timed {
+    fn now(mut c: Self) -> u64 {
+        let _ = c.next()
+        c.now
+    }
+}
+
+test "picture: every" {
+    // Drawn at the output's own time.
+    let clock = timed([(0, 0), (10, 10), (20, 20), (47, 47), (50, 50), (60, 60)], 64)
+    let s = kvisl.every(10, move clock)
+    let out: Vec<str> = []
+    while out.len() < 5 {
+        let .Some(t) = s.next() else { break }
+        out.push("${t.at}:${if t.value.missed == 0 { "tick" } else { "+${t.value.missed}" }}")
+    }
+    assert out == ["10:tick", "20:tick", "40:+1", "50:tick", "60:tick"]
+}
