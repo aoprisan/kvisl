@@ -34,6 +34,8 @@ A source is any `std.Iter`, so a list or a struct of yours will do. For channels
 
 Gives a tick every `period_ns` nanoseconds, and waits for it. If you ask late, one tick comes, with the number of those you missed. In the picture nobody asks between 20 and 47, so the tick of 40 also stands for that of 30. `Ticks` has the same rules without the waiting.
 
+`every_in(unit_ns, period, clock)` does the same in your own unit: `every_in(1_000_000, 500, clock)` counts milliseconds. The clock still counts nanoseconds.
+
 ![every](img/every.svg)
 
 ## Pick, drop, change

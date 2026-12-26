@@ -75,6 +75,42 @@ test "every waits for each tick, and a slow consumer gets one with a count" (see
 }
 
 @tag("vm")
+test "every_in gives the ticks of every, in another unit" (seed: u64) {
+    std.tasks.fiber_seed(seed)
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        // So that the grid does not start at a whole unit.
+        std.sys.Clock.sleep(std.time.nanos(MS * 7 / 2))
+        let source = kvisl.every_in(MS, 10, Waiting {})
+        let seen: Vec<(u64, u64, u64)> = []
+        for work in [0u64, 27, 0, 0] {
+            if source.next() is .Some(t) { seen.push((t.at, t.value.missed, std.sys.Clock.now() / (MS / 2))) }
+            std.sys.Clock.sleep(std.time.nanos(work * MS))
+        }
+        // The last is when it came, in half milliseconds: on the grid, and not a unit late.
+        assert seen == [(13, 0, 27), (23, 0, 47), (43, 1, 101), (53, 0, 107)]
+    }
+}
+
+/// A clock that jumps by `step` each time it is read, so that nothing waits long.
+struct Jumps { at: u64, step: u64 }
+
+impl kvisl.Clock for Jumps {
+    fn now(mut c: Self) -> u64 { c.at += c.step; c.at }
+}
+
+test "every_in is every with its times divided" (_seed: u64, start: u16, unit: u8, period: u8, step: u16) {
+    let unit_ns = unit.to_u64() + 1
+    let every = period.to_u64() + 1
+    let clock = Jumps { at: start.to_u64(), step: step.to_u64() + 1 }
+    let ours = kvisl.every_in(unit_ns, every, Jumps { at: clock.at, step: clock.step })
+    let plain = kvisl.every(unit_ns * every, clock)
+    for _ in 0..20 {
+        let (.Some(a), .Some(b)) = (ours.next(), plain.next()) else { assert false; return }
+        assert a.at == b.at / unit_ns && a.value == b.value
+    }
+}
+
+@tag("vm")
 test "a full channel holds the ticks back, and closing it ends them" (seed: u64) {
     std.tasks.fiber_seed(seed)
     provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {

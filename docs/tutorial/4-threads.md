@@ -145,7 +145,7 @@ test "something every millisecond" {
 
 Nothing runs while you do not ask. If you ask late, you get one tick with the number of those you `missed`, and never a burst. The next one is on the grid again, so the times do not drift.
 
-It never ends by itself. Here `take` ends it. Without that, `send_all` stops at the next tick after the consumer has closed the channel. To mix ticks with other items, let both producers send into the same channel. This is not real-time: a tick is never early, but can be late by any amount.
+It never ends by itself. Here `take` ends it. Without that, `send_all` stops at the next tick after the consumer has closed the channel. `Task.cancel` ends it at once, but cancels everything else in the same `scope` too, so join the others first. If your other items count seconds or milliseconds, `every_in` gives ticks in that unit. To mix ticks with other items, let both producers send into the same channel. This is not real-time: a tick is never early, but can be late by any amount.
 
 ## Slow work on several threads
 

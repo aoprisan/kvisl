@@ -43,9 +43,11 @@ pub fn Ticks.advance(mut t: Ticks, now: u64) -> Option<Stamped<Tick>> {
     .Some(Stamped { at, value: Tick { missed } })
 }
 
-/// Gives a tick at even times. Built by `every`.
+/// Gives a tick at even times. Built by `every` and `every_in`.
 pub struct EverySource<C> {
     priv period_ns: u64,
+    /// What `at` counts, in nanoseconds.
+    priv unit_ns: u64,
     priv clock: C,
     /// `.None` until the first tick has been asked for.
     priv ticks: Option<Ticks>,
@@ -67,7 +69,17 @@ pub struct EverySource<C> {
 /// Do not `merge` it with a source that is not as even, as `merge` takes turns and waits for each. Send
 /// both into one channel instead.
 pub fn every<C: Clock + std.Storable>(period_ns: u64, move clock: C) -> EverySource<C> requires period_ns > 0 {
-    EverySource { period_ns, clock: move clock, ticks: .None }
+    EverySource { period_ns, unit_ns: 1, clock: move clock, ticks: .None }
+}
+
+/// `every`, with `period` and the `at` of the ticks in a unit of your own, `unit_ns` nanoseconds long:
+/// `every_in(1_000_000, 500, clock)` counts milliseconds and ticks twice a second. So the ticks fit
+/// the times of your other items.
+///
+/// `clock` counts nanoseconds here too. A coarse one would make the ticks late by up to one unit. `at` is
+/// that clock's time in whole units, rounded down.
+pub fn every_in<C: Clock + std.Storable>(unit_ns: u64, period: u64, move clock: C) -> EverySource<C> requires unit_ns > 0 && period > 0 && period <= std.u64.MAX / unit_ns {
+    EverySource { period_ns: period * unit_ns, unit_ns, clock: move clock, ticks: .None }
 }
 
 impl<C: Clock + std.Storable> std.Iter<Stamped<Tick>> for EverySource<C> {
@@ -79,7 +91,7 @@ impl<C: Clock + std.Storable> std.Iter<Stamped<Tick>> for EverySource<C> {
             let ticks = s.ticks ?? Ticks.new(now, s.period_ns)
             let out = ticks.advance(now)
             s.ticks = .Some(ticks)
-            if out is .Some(_) { return out }
+            if out is .Some(tick) { return .Some(Stamped { at: tick.at / s.unit_ns, value: tick.value }) }
             let .Some(due) = ticks.due() else { return .None }
             if !pause(due - now) { return .None }
             continue()

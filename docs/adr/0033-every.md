@@ -23,7 +23,7 @@ A consumer that is always late never waits, so `next` also looks whether its sco
 
 ## Consequences
 
-- The clock must count nanoseconds, unlike the other times in kvisl, where the unit is the caller's. A factor as a third argument was left out: `scan` can change the unit of the ticks.
+- The clock must count nanoseconds, unlike the other times in kvisl, where the unit is the caller's. `every_in(unit_ns, period, clock)` takes the period and gives the times in the caller's unit. It was added when a program with other items in milliseconds needed a struct only to divide. Its clock still counts nanoseconds: with one that counts whole units, a tick could be up to a unit late, as nobody can see how much of the unit has passed.
 - `merge` takes turns and would wait for the slower input. Ticks and other items belong in one channel.
 - A producer notices a closed channel only at the next tick, so up to one period later.
 - On the VM `scope_cancelled` is always false. There only the wait notices a cancel, so cancelling is tested on the VM and on real threads.

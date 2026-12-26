@@ -58,7 +58,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 
 | Kind | Operators |
 |---|---|
-| Ticks | `every`, a source that waits until the next one is due |
+| Ticks | `every` and `every_in`, a source that waits until the next one is due |
 | Items | `dedup`, `distinct`, `scan`, `scan_by`, `filter`, `take`, `take_while`, `take_last`, `skip`, `skip_while`, `skip_last`, `default_if_empty`, `until_error`, `recover`, `pairwise`, `window`, `batch`, `flatten` |
 | Time | `throttle`, `limit`, `debounce`, `sample`, `batch_within`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `take_before`, `skip_before`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest`, `combine_latest` |
@@ -90,7 +90,7 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
   ```
 
   `clock` is a struct of yours that implements `kvisl.Clock`. Outside a pipeline, call `advance(now)` on the plain operator.
-- `every(period_ns, clock)` gives a tick at even times. A consumer that asks late gets one tick with the number it missed, never a burst. It is not real-time: a tick is never early, but can be late by any amount.
+- `every(period_ns, clock)` gives a tick at even times, and `every_in` does so in your own unit. A consumer that asks late gets one tick with the number it missed, never a burst. It is not real-time: a tick is never early, but can be late by any amount.
 - To send many small items between threads, send `batch(source, n)` and read `flatten(from_channel(ch))`. The channel's bound then counts batches. If items may come slowly, use `batch_within(source, n, wait)`: it holds none for longer than `wait`.
 - `send_all` pulls an item only after the last one is in the channel. If the consumer closes the channel, it stops and gives back the item it could not send.
 - `send_or_discard` never waits for the consumer. If the channel is full it discards the item and counts it. Use it for a sensor that cannot be held back.
