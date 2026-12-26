@@ -11,7 +11,7 @@ The name: From Icelandic kvísl, a branch or fork of a river.
 To use it in your project, with Blood 0.0.23:
 
 ```sh
-blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --branch=main
+blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.1.0
 ```
 
 To work on kvisl itself:
@@ -167,3 +167,7 @@ So avoid a bound of 1 unless you need it, and send tiny items in batches.
 It pays off for work of about 10 µs and more.
 
 The reasons behind the design are in `docs/adr`. See `PLAN.md` for what is done and what comes next.
+
+## Licence
+
+[MIT](LICENSE)
