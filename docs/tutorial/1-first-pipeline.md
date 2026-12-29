@@ -4,12 +4,12 @@ You will make a source, put operators after it, and see what "pull" means.
 
 ## Set up
 
-kvisl needs Blood 0.0.25. Make a project and add kvisl to it:
+kvisl needs Blood 0.0.26. Make a project and add kvisl to it:
 
 ```sh
 blood new demo
 cd demo
-blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.1.0
+blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --rev=e837be9d348c72e4d26043e42e91fb0449452a3b
 ```
 
 Add the code of these lessons to `main.blood` as you go, and run it with `blood test`. Later lessons use structs from earlier ones.
@@ -79,7 +79,7 @@ This is what "pull" means. The consumer sets the pace, so a slow consumer never 
 
 ## Your own functions
 
-`scan` changes each item and `filter` picks some. In other libraries you would give them a closure. Blood 0.0.25 cannot store one, so you write a small struct:
+`scan` changes each item and `filter` picks some. In other libraries you would give them a closure. Blood 0.0.26 cannot store one, so you write a small struct:
 
 ```blood
 struct Double {}
