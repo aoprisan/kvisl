@@ -2,6 +2,10 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may break something; it says so here.
 
+## Unreleased
+
+For Blood 0.0.26. Version 0.1.0 does not compile with it. Nothing changes for your code, unless you gave `recover` a source that is not `std.Storable`.
+
 ## 0.1.0 (2026-12-26)
 
 The first release, for Blood 0.0.23.

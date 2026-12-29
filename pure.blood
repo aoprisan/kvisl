@@ -485,7 +485,7 @@ pub fn recover<T: std.Storable, E: std.Storable, F: Recover<E, I>, I: std.Iter<s
 /// error was taken already.
 pub fn RecoverSource.take_error<E: std.Storable, F, I>(mut s: RecoverSource<E, F, I>) -> Option<E> { std.mem.take(mut s.error) }
 
-impl<T: std.Storable, E: std.Storable, F: Recover<E, I>, I: std.Iter<std.Result<T, E>>> std.Iter<T> for RecoverSource<E, F, I> {
+impl<T: std.Storable, E: std.Storable, F: Recover<E, I>, I: std.Iter<std.Result<T, E>> + std.Storable> std.Iter<T> for RecoverSource<E, F, I> {
     fn next(mut s: Self) -> Option<T> {
         while !s.done {
             let .Some(result) = move s.source.next() else {
