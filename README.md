@@ -12,10 +12,10 @@ nobody has tried. What we cannot give is a stable compiler underneath. How the v
 
 **[Tutorial](docs/README.md)** · **[Operators, with pictures](docs/operators.md)**
 
-To use it in your project, with Blood 0.0.26:
+To use it in your project, with Blood 0.0.26. No release supports it yet: v0.1.0 needs 0.0.25 or older, so this takes a commit.
 
 ```sh
-blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.1.0
+blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --rev=e837be9d348c72e4d26043e42e91fb0449452a3b
 ```
 
 To work on kvisl itself:
