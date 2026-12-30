@@ -4,7 +4,7 @@ Pull-based streams with backpressure for Blood.
 
 ## Toolchain
 
-- Blood is pinned to 0.0.26 in `workspace.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
+- Blood is pinned to 0.0.27 in `workspace.blood`. It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
 - Blood is newer than your training data. Never guess syntax or APIs. Use `blood guide language|ownership|effects|concurrency|testing|traps`, `blood guide std`, `blood show NAME` and `blood map --sig std/FILE.blood`.
 - Run `blood check` and `blood test` after every edit (`just ci`). GitHub runs both on every push and pull request, in dev and with `--release --skip-tag vm` (`.github/workflows/ci.yml`): tests tagged `vm` use the simulated scheduler and are refused natively. The sanitizers run there as well, and `nightly.yml` runs `just deep`. A version bump changes `.github/actions/blood/action.yml` too.
 - `just deep` runs the property and seeded tests on new input. A seed that fails there is a finding: repeat it with the same numbers.
@@ -36,7 +36,7 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 
 ## Compiler findings (0.0.23)
 
-Retry these on every toolchain bump. All but 6, 11 and some variants of 2 were confirmed on 0.0.23. On 0.0.25, 1, 3, 5, 7, 11 and 12 were retried: 12 is fixed, the others still hold. On 0.0.26, 1, 3, 5, 6, 7, 8, 11 and 12 were retried with small examples, with the same result: only 12 is fixed. The rest was not.
+Retry these on every toolchain bump. All but 6, 11 and some variants of 2 were confirmed on 0.0.23. On 0.0.25, 1, 3, 5, 7, 11 and 12 were retried: 12 is fixed, the others still hold. On 0.0.26, 1, 3, 5, 6, 7, 8, 11 and 12 were retried with small examples, with the same result: only 12 is fixed. On 0.0.27, 1, 3, 7, 8 and 11 were retried and still hold, except that calling a function in a field works, as it did on 0.0.26. The rest was not.
 
 1. Closures cannot be stored in a struct, so a lazy `map(f)` value is impossible. A field of type `fn(u64) -> u64` checks, but `(m.f)(x)` is `not_built_yet: construct: malformed`. `Step` is the answer to both.
 2. A shared `trait Stage<A, B>` with `fn offer(mut s: Self, move item: A) -> Option<B> from {}` checks, and so does an impl for concrete types. A generic `impl<T: std.Storable>` that keeps or returns `item` is refused with `view_escapes`. Bounding the trait's own `A: std.Storable` gives `unsupported construct: generic_trait`, and a trait method with its own type parameter is `not_built_yet: trait_call`. Spelling the parameter `mut item: Option<A>` gets past the checker, but we do not rely on that.
