@@ -9,7 +9,7 @@ kvisl needs Blood 0.0.27. Make a project and add kvisl to it:
 ```sh
 blood new demo
 cd demo
-blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.2.0
+blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.2.1
 ```
 
 Add the code of these lessons to `main.blood` as you go, and run it with `blood test`. Later lessons use structs from earlier ones.

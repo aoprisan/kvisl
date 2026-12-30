@@ -10,7 +10,7 @@ Milestones 1 to 7 are done.
 4. **Several inputs.** `merge`, `zip`, `merge_by_time`. Give ordering rules and tests for an input that ends early.
 5. **Edges.** Channel source and sink, with cancellation. Prove with a test that a slow consumer stops the producer within the bound.
 6. **Model.** A `verify` model of producer, bounded channel and consumer: nothing lost, nothing duplicated, no deadlock when either side stops first.
-7. **Release.** README with a sensor pipeline example (dedup, one-minute average, alarm), benchmarks against a hand-written loop, tag `v0.1.0`. `v0.2.0` is for Blood 0.0.26.
+7. **Release.** README with a sensor pipeline example (dedup, one-minute average, alarm), benchmarks against a hand-written loop, tag `v0.1.0`. `v0.2.0` is for Blood 0.0.26 and `v0.2.1` for 0.0.27.
 8. **Folding windows.** Done. `Fold` and `tumbling_fold`: one result per window without storing its items. Checked against `tumbling` with a property test.
 9. **Filter.** Done. `Keep` and `filter`: only the items that match, for any owned type. Checked against the list version with a property test.
 10. **Flatten.** Done. `flatten` undoes `batch`, also across a channel. Checked with a property test over random lists.
