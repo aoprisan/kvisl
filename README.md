@@ -15,7 +15,7 @@ nobody has tried. What we cannot give is a stable compiler underneath. How the v
 To use it in your project, with Blood 0.0.27.
 
 ```sh
-blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.2.0
+blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.2.1
 ```
 
 To work on kvisl itself:
