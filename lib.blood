@@ -11,6 +11,7 @@
 namespace kvisl
 
 /// Groups items into batches of `size`. The last batch may be shorter and is never empty.
+@derive(std.Json)
 pub struct Batch<T> {
     priv size: u64,
     priv held: Vec<T>,

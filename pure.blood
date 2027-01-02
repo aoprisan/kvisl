@@ -4,6 +4,7 @@
 namespace kvisl
 
 /// Discards an item that equals the one just before it. The first of each run is kept.
+@derive(std.Json)
 pub struct Dedup<T> {
     priv last: Option<T>,
 }
@@ -40,6 +41,7 @@ impl<T: std.Storable + std.Eq + std.Clone, I: std.Iter<T>> std.Iter<T> for Dedup
 }
 
 /// Discards an item that equals one of the last `n` items it kept.
+@derive(std.Json)
 pub struct Distinct<T> {
     priv n: u64,
     /// The last items kept, the oldest first.
@@ -89,6 +91,7 @@ pub trait Step<A, B> {
 }
 
 /// Gives one output per item, from a `Step` that may remember what came before.
+@derive(std.Json)
 pub struct Scan<F> {
     priv f: F,
 }
@@ -128,6 +131,7 @@ pub trait Keep<T> {
 }
 
 /// Keeps the items that a `Keep` says yes to and discards the others.
+@derive(std.Json)
 pub struct Filter<F> {
     priv f: F,
 }
@@ -164,6 +168,7 @@ impl<T: std.Storable, F: Keep<T>, I: std.Iter<T>> std.Iter<T> for FilterSource<T
 }
 
 /// Keeps the first `n` items and discards the rest.
+@derive(std.Json)
 pub struct Take {
     priv left: u64,
 }
@@ -203,6 +208,7 @@ impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for TakeSource<T, I> {
 }
 
 /// Keeps items until a `Keep` first says no, then discards that item and all after it.
+@derive(std.Json)
 pub struct TakeWhile<F> {
     priv f: F,
     priv done: bool,
@@ -226,8 +232,8 @@ pub fn TakeWhile.is_done<F>(t: TakeWhile<F>) -> bool { t.done }
 
 /// `TakeWhile` over a source. Built by `take_while`.
 pub struct TakeWhileSource<T, F, I> {
-    priv op: TakeWhile<F>,
-    priv source: I,
+    pub op: TakeWhile<F>,
+    pub source: I,
     priv stopper: Option<T>,
 }
 
@@ -255,6 +261,7 @@ impl<T: std.Storable, F: Keep<T>, I: std.Iter<T>> std.Iter<T> for TakeWhileSourc
 }
 
 /// Discards the first `n` items and keeps the rest.
+@derive(std.Json)
 pub struct Skip {
     priv left: u64,
 }
@@ -293,6 +300,7 @@ impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for SkipSource<T, I> {
 }
 
 /// Gives each item together with the one before it. An input of one item gives nothing.
+@derive(std.Json)
 pub struct Pairwise<T> {
     priv last: Option<T>,
 }
@@ -332,6 +340,7 @@ impl<T: std.Storable + std.Clone, I: std.Iter<T>> std.Iter<(T, T)> for PairwiseS
 
 /// A sliding window over the last `size` items, moving one item at a time. It gives nothing until
 /// it is full, so an input shorter than `size` gives nothing at all.
+@derive(std.Json)
 pub struct Window<T> {
     priv size: u64,
     priv held: Vec<T>,
@@ -373,6 +382,7 @@ impl<T: std.Storable + std.Clone, I: std.Iter<T>> std.Iter<Vec<T>> for WindowSou
 }
 
 /// Discards items for as long as a `Keep` says yes, then keeps that item and all after it.
+@derive(std.Json)
 pub struct SkipWhile<F> {
     priv f: F,
     priv open: bool,

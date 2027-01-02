@@ -4,22 +4,23 @@
 /// one at a time, when asked for. See docs/adr/0022-resample-and-discard.md.
 namespace kvisl
 
-/// What both sources hold.
-priv struct Grid<T> {
-    every: u64,
-    clock: Watermark = Watermark {},
-    now: u64 = 0,
+/// What `resample` and its live form hold, for `save` and `restore`.
+@derive(std.Json)
+pub struct Resample<T> {
+    priv every: u64,
+    priv clock: Watermark = Watermark {},
+    priv now: u64 = 0,
     /// The next grid time. `.None` if it would be past the largest time.
-    due: Option<u64> = .None,
+    priv due: Option<u64> = .None,
     /// The newest value for the grid times before `now`.
-    value: Option<T> = .None,
+    priv value: Option<T> = .None,
     /// The value that came at `now`, until those grid times have come out.
-    coming: Option<T> = .None,
-    done: bool = false,
+    priv coming: Option<T> = .None,
+    priv done: bool = false,
 }
 
 /// Only called when `grid_next` has nothing more to give.
-priv fn grid_put<T: std.Storable>(mut g: Grid<T>, move item: Stamped<T>) {
+priv fn grid_put<T: std.Storable>(mut g: Resample<T>, move item: Stamped<T>) {
     g.now = seen(mut g.clock, item.at)
     if g.value.is_none() {
         // The grid starts at the first time that is not before the first item.
@@ -31,7 +32,7 @@ priv fn grid_put<T: std.Storable>(mut g: Grid<T>, move item: Stamped<T>) {
     }
 }
 
-priv fn grid_next<T: std.Storable + std.Clone>(mut g: Grid<T>) -> Option<Stamped<T>> {
+priv fn grid_next<T: std.Storable + std.Clone>(mut g: Resample<T>) -> Option<Stamped<T>> {
     if g.value.is_none() { return .None }
     // If there is none left, no time is past it.
     let at = g.due ?? g.now
@@ -51,8 +52,8 @@ priv fn grid_next<T: std.Storable + std.Clone>(mut g: Grid<T>) -> Option<Stamped
 
 /// Gives values at even times. Built by `resample`.
 pub struct ResampleSource<T, I> {
-    priv source: I,
-    priv grid: Grid<T>,
+    pub source: I,
+    pub op: Resample<T>,
 }
 
 /// The value of `source` at each multiple of `every`: that of the newest item up to and including
@@ -68,48 +69,48 @@ pub struct ResampleSource<T, I> {
 /// It holds at most two values. After a long pause, the many values in between are made one at a
 /// time, when they are asked for.
 pub fn resample<T: std.Storable + std.Clone, I: std.Iter<Stamped<T>>>(move source: I, every: u64) -> ResampleSource<T, I> requires every > 0 {
-    ResampleSource { source: move source, grid: Grid { every } }
+    ResampleSource { source: move source, op: Resample { every } }
 }
 
 impl<T: std.Storable + std.Clone, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ResampleSource<T, I> {
     fn next(mut s: Self) -> Option<Stamped<T>> {
         loop {
-            if move grid_next(mut s.grid) is .Some(out) { return .Some(move out) }
-            if s.grid.done { return grid_next(mut s.grid) }
-            if move s.source.next() is .Some(item) { grid_put(mut s.grid, move item) } else { s.grid.done = true }
+            if move grid_next(mut s.op) is .Some(out) { return .Some(move out) }
+            if s.op.done { return grid_next(mut s.op) }
+            if move s.source.next() is .Some(item) { grid_put(mut s.op, move item) } else { s.op.done = true }
             continue()
         }
     }
 }
 
 /// How many items came with an earlier time than one before them, and counted as coming at that later time.
-pub fn ResampleSource.late<T, I>(s: ResampleSource<T, I>) -> u64 { s.grid.clock.late }
+pub fn ResampleSource.late<T, I>(s: ResampleSource<T, I>) -> u64 { s.op.clock.late }
 
 /// `resample` over a live source. Built by `resample_live`.
 pub struct ResampleLiveSource<T, I> {
-    priv source: I,
-    priv grid: Grid<T>,
+    pub source: I,
+    pub op: Resample<T>,
 }
 
 /// `resample`, for a live source: the value of a grid time comes out as soon as that time is
 /// known to have passed. While the source is quiet, the last value goes on being repeated. It
 /// stops at the last time it was told, which may be after the last item.
 pub fn resample_live<T: std.Storable + std.Clone, I: std.Iter<Live<T>>>(move source: I, every: u64) -> ResampleLiveSource<T, I> requires every > 0 {
-    ResampleLiveSource { source: move source, grid: Grid { every } }
+    ResampleLiveSource { source: move source, op: Resample { every } }
 }
 
 impl<T: std.Storable + std.Clone, I: std.Iter<Live<T>>> std.Iter<Stamped<T>> for ResampleLiveSource<T, I> {
     fn next(mut s: Self) -> Option<Stamped<T>> {
         loop {
-            if move grid_next(mut s.grid) is .Some(out) { return .Some(move out) }
-            if s.grid.done { return grid_next(mut s.grid) }
+            if move grid_next(mut s.op) is .Some(out) { return .Some(move out) }
+            if s.op.done { return grid_next(mut s.op) }
             if move s.source.next() is .Some(live) {
                 match move live {
-                    .Item { item } => { grid_put(mut s.grid, move item) }
-                    .Now { at } => { s.grid.now = told(mut s.grid.clock, at) }
+                    .Item { item } => { grid_put(mut s.op, move item) }
+                    .Now { at } => { s.op.now = told(mut s.op.clock, at) }
                 }
             } else {
-                s.grid.done = true
+                s.op.done = true
             }
             continue()
         }
@@ -117,4 +118,4 @@ impl<T: std.Storable + std.Clone, I: std.Iter<Live<T>>> std.Iter<Stamped<T>> for
 }
 
 /// As for `ResampleSource`. An item also counts if it is earlier than a time that the source told.
-pub fn ResampleLiveSource.late<T, I>(s: ResampleLiveSource<T, I>) -> u64 { s.grid.clock.late }
+pub fn ResampleLiveSource.late<T, I>(s: ResampleLiveSource<T, I>) -> u64 { s.op.clock.late }

@@ -41,6 +41,7 @@ impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for TakeLastSource<T, I> {
 }
 
 /// Holds back the newest `n` items, and discards them at the end.
+@derive(std.Json)
 pub struct SkipLast<T> {
     priv n: u64,
     /// The oldest first.
@@ -87,6 +88,7 @@ impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for SkipLastSource<T, I> {
 }
 
 /// Passes every item on, and gives a value of its own at the end if there were none.
+@derive(std.Json)
 pub struct DefaultIfEmpty<T> {
     /// `.None` once an item has come, or the value has been given.
     priv value: Option<T>,
@@ -124,6 +126,7 @@ impl<T: std.Storable, I: std.Iter<T>> std.Iter<T> for DefaultIfEmptySource<T, I>
 /// Says yes to items that are earlier than a time. Used by `take_before` and `skip_before`.
 ///
 /// `T` is there because of compiler finding 12 in CLAUDE.md.
+@derive(std.Json)
 pub struct Before<T> {
     pub at: u64,
 }
@@ -135,6 +138,7 @@ impl<T: std.Storable> Keep<Stamped<T>> for Before<T> {
 /// `Before`, for a live source. Used by `take_before_live` and `skip_before_live`.
 ///
 /// It is a type of its own because of compiler finding 11 in CLAUDE.md.
+@derive(std.Json)
 pub struct BeforeLive<T> {
     pub at: u64,
 }

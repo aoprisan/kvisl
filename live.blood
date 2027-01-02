@@ -164,8 +164,8 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Session<T>> for SessionsLiv
 
 /// `reorder` over a live source. Built by `reorder_live`.
 pub struct ReorderLiveSource<T, I> {
-    priv source: I,
-    priv late: Late<T>,
+    pub source: I,
+    pub op: Reorder<T>,
     /// Whether there is a time to pass on.
     priv tell: bool,
 }
@@ -180,28 +180,28 @@ pub struct ReorderLiveSource<T, I> {
 /// Over a channel, bind this with `let` before you pass it on: see "Chains over a channel" in the
 /// README.
 pub fn reorder_live<T: std.Storable, I: std.Iter<Live<T>>>(move source: I, wait: u64, max: u64) -> ReorderLiveSource<T, I> requires max > 0 {
-    ReorderLiveSource { source: move source, late: Late { wait, max }, tell: false }
+    ReorderLiveSource { source: move source, op: Reorder { wait, max }, tell: false }
 }
 
 impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Live<T>> for ReorderLiveSource<T, I> {
     fn next(mut r: Self) -> Option<Live<T>> {
         loop {
             // The items first: they are earlier than the time that let them out.
-            if late_ready(r.late) {
-                let .Some(item) = move late_first(mut r.late) else { return .None }
+            if late_ready(r.op) {
+                let .Some(item) = move late_first(mut r.op) else { return .None }
                 return .Some(.Item { item: move item })
             }
             if r.tell {
                 r.tell = false
-                if r.late.latest >= r.late.wait { return .Some(.Now { at: r.late.latest - r.late.wait }) }
+                if r.op.latest >= r.op.wait { return .Some(.Now { at: r.op.latest - r.op.wait }) }
             }
-            if r.late.done { return .None }
+            if r.op.done { return .None }
             match move r.source.next() {
-                .None => { r.late.done = true }
+                .None => { r.op.done = true }
                 .Some(live) => match move live {
-                    .Item { item } => { late_put(mut r.late, move item) }
+                    .Item { item } => { late_put(mut r.op, move item) }
                     .Now { at } => {
-                        r.late.latest = told(mut r.late.clock, at)
+                        r.op.latest = told(mut r.op.clock, at)
                         r.tell = true
                     }
                 }
@@ -212,4 +212,4 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Live<T>> for ReorderLiveSou
 }
 
 /// As for `ReorderSource`.
-pub fn ReorderLiveSource.too_late<T, I>(r: ReorderLiveSource<T, I>) -> u64 { r.late.missed }
+pub fn ReorderLiveSource.too_late<T, I>(r: ReorderLiveSource<T, I>) -> u64 { r.op.missed }

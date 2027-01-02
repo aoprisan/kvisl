@@ -8,6 +8,7 @@ For Blood 0.0.30.
 
 - **May break:** `Tumbled`, `Session` and `Keyed` have a new field `cut`: the input ended, or its task was cancelled, before the window was known to be over. It is `false` if you leave it out, so code that builds or reads them still compiles. But a comparison with the last window of a stream now needs `cut: true`.
 - New: `skip_ahead` and `skip_ahead_live` discard and count items with a time that cannot be right yet.
+- New: `save` and `restore` for the state of an operator. `tumbling_fold_by`, `hopping_fold`, `quiet_by`, `reorder`, `resample`, `take_while` and their live forms have a public `op` and `source` for it.
 - New: `cut()` after `tumbling_fold` and `hopping_fold`; `late()` on everything that goes by time; `too_late()` on `reorder`; `discarded()` on `throttle`, `debounce` and `sample`; `set_back()` on `every`.
 - Fixed: `resample` trapped on a time near the largest one, and `hopping_fold` too if it hops by 1.
 - Fixed: `every` waited until the clock had caught up if it was set back. It now starts a new grid.

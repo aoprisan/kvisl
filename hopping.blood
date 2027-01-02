@@ -4,28 +4,30 @@
 /// docs/adr/0020-hopping-and-quiet.md.
 namespace kvisl
 
+@derive(std.Json)
 priv struct OpenWindow<F> { start: u64, f: F }
 
-/// What both sources hold.
-priv struct Hops<F> {
-    width: u64,
-    every: u64,
+/// What `hopping_fold` and its live form hold, for `save` and `restore`.
+@derive(std.Json)
+pub struct HoppingFold<F> {
+    priv width: u64,
+    priv every: u64,
     /// Never given an item. Each new window gets a clone.
-    blank: F,
-    clock: Watermark = Watermark {},
-    now: u64 = 0,
+    priv blank: F,
+    priv clock: Watermark = Watermark {},
+    priv now: u64 = 0,
     /// The earliest start first.
-    open: Vec<OpenWindow<F>> = [],
-    done: bool = false,
-    cut: bool = false,
+    priv open: Vec<OpenWindow<F>> = [],
+    priv done: bool = false,
+    priv cut: bool = false,
 }
 
 /// Whether the earliest window is over. No window starts after `now`.
-priv fn hops_ready<F>(h: Hops<F>) -> bool {
+priv fn hops_ready<F>(h: HoppingFold<F>) -> bool {
     !h.open.is_empty() && (h.done || h.now - h.open[0].start >= h.width)
 }
 
-priv fn hops_put<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone>(mut h: Hops<F>, move item: Stamped<T>) {
+priv fn hops_put<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone>(mut h: HoppingFold<F>, move item: Stamped<T>) {
     h.now = seen(mut h.clock, item.at)
     // The first window that has not ended, and the last one that has started.
     let next: Option<u64> = .Some(if h.now >= h.width { (h.now - h.width) / h.every + 1 } else { 0 })
@@ -46,7 +48,7 @@ priv fn hops_put<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T
     }
 }
 
-priv fn hops_first<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable>(mut h: Hops<F>) -> Option<Stamped<B>> {
+priv fn hops_first<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable>(mut h: HoppingFold<F>) -> Option<Stamped<B>> {
     // Taken out and put back because of compiler finding 3 in CLAUDE.md.
     let open = std.mem.take(mut h.open)
     let first = (try open.remove(0)).ok()
@@ -59,8 +61,8 @@ priv fn hops_first<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + st
 
 /// Folds overlapping windows. Built by `hopping_fold`.
 pub struct HoppingFoldSource<T, B, F, I> {
-    priv source: I,
-    priv hops: Hops<F>,
+    pub source: I,
+    pub op: HoppingFold<F>,
 }
 
 /// One result of `f` for each window of length `width`, stamped with the window's start. A new
@@ -79,55 +81,55 @@ pub struct HoppingFoldSource<T, B, F, I> {
 /// rounded up, and up to twice as many while results come out. Each item is cloned into each
 /// open window.
 pub fn hopping_fold<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Stamped<T>>>(move source: I, width: u64, every: u64, move f: F) -> HoppingFoldSource<T, B, F, I> requires every > 0 && width >= every {
-    HoppingFoldSource { source: move source, hops: Hops { width, every, blank: move f } }
+    HoppingFoldSource { source: move source, op: HoppingFold { width, every, blank: move f } }
 }
 
 impl<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Stamped<T>>> std.Iter<Stamped<B>> for HoppingFoldSource<T, B, F, I> {
     fn next(mut s: Self) -> Option<Stamped<B>> {
-        while !s.hops.done && !hops_ready(s.hops) {
-            if move s.source.next() is .Some(item) { hops_put<T, B, F>(mut s.hops, move item) } else { s.hops.done = true }
+        while !s.op.done && !hops_ready(s.op) {
+            if move s.source.next() is .Some(item) { hops_put<T, B, F>(mut s.op, move item) } else { s.op.done = true }
         }
-        hops_first<T, B, F>(mut s.hops)
+        hops_first<T, B, F>(mut s.op)
     }
 }
 
 /// Whether the last result came out because the input ended or its task was cancelled, and not because its
 /// window was over. Then items may be missing from it.
-pub fn HoppingFoldSource.cut<T, B, F, I>(s: HoppingFoldSource<T, B, F, I>) -> bool { s.hops.cut }
+pub fn HoppingFoldSource.cut<T, B, F, I>(s: HoppingFoldSource<T, B, F, I>) -> bool { s.op.cut }
 
 /// How many items came with an earlier time than one before them, and counted as coming at that later time.
-pub fn HoppingFoldSource.late<T, B, F, I>(s: HoppingFoldSource<T, B, F, I>) -> u64 { s.hops.clock.late }
+pub fn HoppingFoldSource.late<T, B, F, I>(s: HoppingFoldSource<T, B, F, I>) -> u64 { s.op.clock.late }
 
 /// `hopping_fold` over a live source. Built by `hopping_fold_live`.
 pub struct HoppingFoldLiveSource<T, B, F, I> {
-    priv source: I,
-    priv hops: Hops<F>,
+    pub source: I,
+    pub op: HoppingFold<F>,
 }
 
 /// `hopping_fold`, for a live source: a result comes out as soon as its window is known to be
 /// over.
 pub fn hopping_fold_live<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Live<T>>>(move source: I, width: u64, every: u64, move f: F) -> HoppingFoldLiveSource<T, B, F, I> requires every > 0 && width >= every {
-    HoppingFoldLiveSource { source: move source, hops: Hops { width, every, blank: move f } }
+    HoppingFoldLiveSource { source: move source, op: HoppingFold { width, every, blank: move f } }
 }
 
 impl<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, I: std.Iter<Live<T>>> std.Iter<Stamped<B>> for HoppingFoldLiveSource<T, B, F, I> {
     fn next(mut s: Self) -> Option<Stamped<B>> {
-        while !s.hops.done && !hops_ready(s.hops) {
+        while !s.op.done && !hops_ready(s.op) {
             if move s.source.next() is .Some(live) {
                 match move live {
-                    .Item { item } => { hops_put<T, B, F>(mut s.hops, move item) }
-                    .Now { at } => { s.hops.now = told(mut s.hops.clock, at) }
+                    .Item { item } => { hops_put<T, B, F>(mut s.op, move item) }
+                    .Now { at } => { s.op.now = told(mut s.op.clock, at) }
                 }
             } else {
-                s.hops.done = true
+                s.op.done = true
             }
         }
-        hops_first<T, B, F>(mut s.hops)
+        hops_first<T, B, F>(mut s.op)
     }
 }
 
 /// As for `HoppingFoldSource`.
-pub fn HoppingFoldLiveSource.cut<T, B, F, I>(s: HoppingFoldLiveSource<T, B, F, I>) -> bool { s.hops.cut }
+pub fn HoppingFoldLiveSource.cut<T, B, F, I>(s: HoppingFoldLiveSource<T, B, F, I>) -> bool { s.op.cut }
 
 /// As for `HoppingFoldSource`. An item also counts if it is earlier than a time that the source told.
-pub fn HoppingFoldLiveSource.late<T, B, F, I>(s: HoppingFoldLiveSource<T, B, F, I>) -> u64 { s.hops.clock.late }
+pub fn HoppingFoldLiveSource.late<T, B, F, I>(s: HoppingFoldLiveSource<T, B, F, I>) -> u64 { s.op.clock.late }

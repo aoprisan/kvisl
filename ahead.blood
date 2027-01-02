@@ -5,6 +5,7 @@
 namespace kvisl
 
 /// Discards an item that is more than `most` ahead of the clock.
+@derive(std.Json)
 pub struct SkipAhead {
     priv most: u64,
     priv discarded: u64 = 0,

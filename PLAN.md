@@ -48,6 +48,6 @@ Milestones 1 to 7 are done.
 42. **What the last window is worth.** Done. `cut`, and counters for late and discarded items. Checked with property tests against list versions.
 43. **Many held, many silent.** Done. `reorder` and `quiet_by` take the same time however much they hold.
 44. **Everything at once, for long.** Done. `examples/soak.blood` and `tools/soak.py`, in CI for 30 seconds and every night for 30 minutes.
-45. **After a restart.** Decided, ADR 37: no state on disk. A property test shows that a replay gives the same windows.
+45. **After a restart.** Done. `save` and `restore`, ADR 37. A property test stops each operator anywhere and lets a new one go on, and damages the text. Another shows that a replay gives the same windows.
 
-Out of scope: state on disk, Rx compatibility, subjects, schedulers, distributed streams.
+Out of scope: writing to disk, Rx compatibility, subjects, schedulers, distributed streams.

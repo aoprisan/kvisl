@@ -15,13 +15,14 @@ namespace kvisl
 
 /// An item and when it happened. The unit is the caller's, as long as every length given to an
 /// operator uses the same one.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Stamped<T> {
     pub at: u64,
     pub value: T,
 }
 
 /// The latest time seen, which never goes back.
+@derive(std.Json)
 priv struct Watermark {
     high: u64 = 0,
     /// How many items came with an earlier time than that.
@@ -43,6 +44,7 @@ priv fn told(mut w: Watermark, at: u64) -> u64 {
 }
 
 /// Keeps an item, then discards everything until `every` has passed since the one it kept.
+@derive(std.Json)
 pub struct Throttle {
     priv every: u64,
     priv clock: Watermark,
@@ -96,6 +98,7 @@ impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for Throttle
 }
 
 /// Keeps at most `count` items in any stretch of length `per`, and discards the others.
+@derive(std.Json)
 pub struct Limit {
     priv count: u64,
     priv per: u64,
@@ -159,6 +162,7 @@ impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for LimitSou
 
 /// Holds the latest item and gives it once `quiet` has passed with nothing after it. An item
 /// followed too soon by another is discarded.
+@derive(std.Json)
 pub struct Debounce<T> {
     priv quiet: u64,
     priv clock: Watermark,
@@ -223,6 +227,7 @@ impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for Debounce
 
 /// Keeps the last item of each period of length `every` and discards the others. Period `k`
 /// covers `k * every` up to, but not including, `(k + 1) * every`.
+@derive(std.Json)
 pub struct Sample<T> {
     priv every: u64,
     priv clock: Watermark,
@@ -303,6 +308,7 @@ pub struct Tumbled<T> {
 /// Groups items into windows of length `width`, side by side. Window `k` covers `k * width` up
 /// to, but not including, `(k + 1) * width`. At most `max` items are held: a window with more
 /// comes out in parts, and nothing is discarded.
+@derive(std.Json)
 pub struct Tumbling<T> {
     priv width: u64,
     priv max: u64,
@@ -353,6 +359,7 @@ pub fn Tumbling.late<T>(t: Tumbling<T>) -> u64 { t.clock.late }
 
 /// Groups items into batches of `size`, but holds none for longer than `wait`. A batch starts with
 /// its first item and comes out when it is full, or once `wait` has passed since then.
+@derive(std.Json)
 pub struct BatchWithin<T> {
     priv size: u64,
     priv wait: u64,
@@ -474,6 +481,7 @@ pub fn fold<T: std.Storable, B: std.Storable, F: Fold<T, B>, I: std.Iter<T>>(mut
 
 /// Folds the items of each window of length `width` as they arrive, and holds none of them.
 /// Window `k` covers `k * width` up to, but not including, `(k + 1) * width`.
+@derive(std.Json)
 pub struct TumblingFold<F> {
     priv width: u64,
     priv clock: Watermark,
@@ -562,6 +570,7 @@ pub struct Session<T> {
 
 /// Groups items into sessions: a session goes on until `gap` passes with no item. At most `max`
 /// items are held: a longer session comes out in parts, and nothing is discarded.
+@derive(std.Json)
 pub struct Sessions<T> {
     priv gap: u64,
     priv max: u64,
@@ -628,26 +637,27 @@ impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Session<T>> for Sessions
     }
 }
 
-/// What `reorder` and `reorder_live` hold.
-priv struct Late<T> {
-    wait: u64,
-    max: u64,
-    clock: Watermark = Watermark {},
+/// What `reorder` and `reorder_live` hold, for `save` and `restore`.
+@derive(std.Json)
+pub struct Reorder<T> {
+    priv wait: u64,
+    priv max: u64,
+    priv clock: Watermark = Watermark {},
     /// The latest time seen.
-    latest: u64 = 0,
+    priv latest: u64 = 0,
     /// The earliest items, the earliest last, so that taking it out moves nothing.
-    early: Vec<Stamped<T>> = [],
+    priv early: Vec<Stamped<T>> = [],
     /// The others, in time order. None is earlier than one in `early`.
-    held: Vec<Stamped<T>> = [],
-    done: bool = false,
+    priv held: Vec<Stamped<T>> = [],
+    priv done: bool = false,
     /// The latest time of an item that came out.
-    out: u64 = 0,
+    priv out: u64 = 0,
     /// How many came out after a later one.
-    missed: u64 = 0,
+    priv missed: u64 = 0,
 }
 
 /// At equal times, items stay in order of arrival.
-priv fn late_put<T: std.Storable>(mut l: Late<T>, move item: Stamped<T>) {
+priv fn late_put<T: std.Storable>(mut l: Reorder<T>, move item: Stamped<T>) {
     l.latest = seen(mut l.clock, item.at)
     let first = if !l.held.is_empty() { l.held[0].at } else if !l.early.is_empty() { l.early[0].at } else { 0 }
     let put = if item.at >= first {
@@ -663,10 +673,10 @@ priv fn late_put<T: std.Storable>(mut l: Late<T>, move item: Stamped<T>) {
     assert put
 }
 
-priv fn late_count<T>(l: Late<T>) -> u64 { l.early.len() + l.held.len() }
+priv fn late_count<T>(l: Reorder<T>) -> u64 { l.early.len() + l.held.len() }
 
 /// Whether the earliest item held may come out. What is held never has a time after `latest`.
-priv fn late_ready<T>(l: Late<T>) -> bool {
+priv fn late_ready<T>(l: Reorder<T>) -> bool {
     let n = l.early.len()
     if n + l.held.len() == 0 { return false }
     let first = if n > 0 { l.early[n - 1].at } else { l.held[0].at }
@@ -675,7 +685,7 @@ priv fn late_ready<T>(l: Late<T>) -> bool {
 
 /// Each item moves from `held` to `early` at most once, so this takes the same time on average however many
 /// are held.
-priv fn late_first<T: std.Storable>(mut l: Late<T>) -> Option<Stamped<T>> {
+priv fn late_first<T: std.Storable>(mut l: Reorder<T>) -> Option<Stamped<T>> {
     // Taken out and put back because of compiler finding 3 in CLAUDE.md.
     let early = std.mem.take(mut l.early)
     if early.is_empty() {
@@ -690,8 +700,8 @@ priv fn late_first<T: std.Storable>(mut l: Late<T>) -> Option<Stamped<T>> {
 
 /// Puts late items back in their place. Built by `reorder`.
 pub struct ReorderSource<T, I> {
-    priv source: I,
-    priv late: Late<T>,
+    pub source: I,
+    pub op: Reorder<T>,
 }
 
 /// The items of `source` in time order, as far as waiting for late ones allows. Put it before an
@@ -708,18 +718,18 @@ pub struct ReorderSource<T, I> {
 /// For a channel that may go quiet, use `reorder_live`. Over a channel, bind this with `let`
 /// before you pass it on: see "Chains over a channel" in the README.
 pub fn reorder<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, wait: u64, max: u64) -> ReorderSource<T, I> requires max > 0 {
-    ReorderSource { source: move source, late: Late { wait, max } }
+    ReorderSource { source: move source, op: Reorder { wait, max } }
 }
 
 impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ReorderSource<T, I> {
     fn next(mut r: Self) -> Option<Stamped<T>> {
-        while !r.late.done && !late_ready(r.late) {
-            if move r.source.next() is .Some(item) { late_put(mut r.late, move item) } else { r.late.done = true }
+        while !r.op.done && !late_ready(r.op) {
+            if move r.source.next() is .Some(item) { late_put(mut r.op, move item) } else { r.op.done = true }
         }
-        late_first(mut r.late)
+        late_first(mut r.op)
     }
 }
 
 /// How many items came out after one with a later time, because they came more than `wait` late or there was
 /// no room to wait. If this is not 0, the output was not in time order.
-pub fn ReorderSource.too_late<T, I>(r: ReorderSource<T, I>) -> u64 { r.late.missed }
+pub fn ReorderSource.too_late<T, I>(r: ReorderSource<T, I>) -> u64 { r.op.missed }

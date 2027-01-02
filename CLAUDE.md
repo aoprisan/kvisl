@@ -35,6 +35,7 @@ Stream operators where the consumer asks for the next item. This is not Rx: ther
 - What waits ends when its task scope is cancelled (`cancel_tests.blood`, on real threads: the VM never reports a cancelled scope).
 - Times come from outside. No operator may trap on any `u64`, so use `after` to add to a time. `guard_tests.blood` tries the whole range: add a new time operator there.
 - An item that came goes through `seen`, which counts it if it is late. A time without an item goes through `told`.
+- A new operator, and a new field in one, needs its line in `take_over` in `state.blood`, so that no text can make it trap or hang, and a function in `state_tests.blood`.
 - A result that only the end of the input brings out says so with `cut`.
 - State the ordering guarantee of every operator that has more than one input.
 

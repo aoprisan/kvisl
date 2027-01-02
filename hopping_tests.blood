@@ -38,7 +38,7 @@ test "hopping_fold with no overlap is tumbling_fold, and holds what its docs say
         let s: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(ListSource.new(xs.clone()), width, every, Tally {})
         let bounded = true
         // One has just come out, so what is left is less than twice the number of open windows.
-        while s.next().is_some() { if s.hops.open.len() >= 2 * most { bounded = false } }
+        while s.next().is_some() { if s.op.open.len() >= 2 * most { bounded = false } }
         bounded && same == all(kvisl.tumbling_fold(ListSource.new(xs.clone()), every, Tally {}))
     }
 }

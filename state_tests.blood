@@ -1,0 +1,536 @@
+/// What an operator holds can be saved and put back: see docs/adr/0037-starting-again.md.
+namespace kvisl.tests
+
+/// The first `n` results of a source, or fewer if it ends.
+priv fn first<T: std.Storable, I: std.Iter<T>>(mut source: I, n: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for _ in 0..n { if move source.next() is .Some(x) { out.push(move x) } else { break } }
+    out
+}
+
+/// Another digit in some places, or the end cut off.
+priv fn damage(mut t: std.Tape, text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    if t.pick(4) == 0 { return { let n = t.pick(bytes.len() + 1); let part = bytes[0..n].to_vec(); part.into_str_lossy() } }
+    for _ in 0..1 + t.pick(3) {
+        let at = t.pick(bytes.len())
+        for k in at..bytes.len() {
+            if bytes[k] >= 48 && bytes[k] <= 57 {
+                bytes[k] = 48 + t.pick(10).to_u8()
+                break
+            }
+        }
+    }
+    bytes.into_str_lossy()
+}
+
+// One function for each operator, as each has a type of its own. It stops after `k` results, saves, and lets a
+// new one go on with the items that are left. The results must be those of one that never stopped. Then it damages the
+// text, and whatever `restore` makes of that, nothing may trap.
+
+priv fn goes_on_throttle(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.throttle(src(xs), per)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.throttle(src(xs[pulled..xs.len()]), per)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.throttle(src(xs), per)
+    let c = kvisl.throttle(src(xs), per)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_limit(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.limit(src(xs), 2, per)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.limit(src(xs[pulled..xs.len()]), 2, per)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.limit(src(xs), 2, per)
+    let c = kvisl.limit(src(xs), 2, per)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_debounce(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.debounce(src(xs), per)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.debounce(src(xs[pulled..xs.len()]), per)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.debounce(src(xs), per)
+    let c = kvisl.debounce(src(xs), per)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_sample(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.sample(src(xs), per)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.sample(src(xs[pulled..xs.len()]), per)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.sample(src(xs), per)
+    let c = kvisl.sample(src(xs), per)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_tumbling(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.tumbling(src(xs), per, max)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.tumbling(src(xs[pulled..xs.len()]), per, max)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.tumbling(src(xs), per, max)
+    let c = kvisl.tumbling(src(xs), per, max)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_batch_within(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.batch_within(src(xs), max + 1, per)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.batch_within(src(xs[pulled..xs.len()]), max + 1, per)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.batch_within(src(xs), max + 1, per)
+    let c = kvisl.batch_within(src(xs), max + 1, per)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_tumbling_fold(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a: kvisl.TumblingFoldSource<u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold(src(xs), per, Tally {})
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b: kvisl.TumblingFoldSource<u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold(src(xs[pulled..xs.len()]), per, Tally {})
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole: kvisl.TumblingFoldSource<u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold(src(xs), per, Tally {})
+    let c: kvisl.TumblingFoldSource<u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold(src(xs), per, Tally {})
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_sessions(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.sessions(src(xs), per, max)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.sessions(src(xs[pulled..xs.len()]), per, max)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.sessions(src(xs), per, max)
+    let c = kvisl.sessions(src(xs), per, max)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_quiet(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.quiet(src(xs), per)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.quiet(src(xs[pulled..xs.len()]), per)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.quiet(src(xs), per)
+    let c = kvisl.quiet(src(xs), per)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_reorder(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.reorder(src(xs), per, max)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.reorder(src(xs[pulled..xs.len()]), per, max)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.reorder(src(xs), per, max)
+    let c = kvisl.reorder(src(xs), per, max)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_resample(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.resample(src(xs), per)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.resample(src(xs[pulled..xs.len()]), per)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.resample(src(xs), per)
+    let c = kvisl.resample(src(xs), per)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_hopping_fold(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(src(xs), per + 3, 4, Tally {})
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(src(xs[pulled..xs.len()]), per + 3, 4, Tally {})
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(src(xs), per + 3, 4, Tally {})
+    let c: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(src(xs), per + 3, 4, Tally {})
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_tumbling_fold_by(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a: kvisl.TumblingFoldBySource<u64, u64, Tally, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(src(xs), per, max, Digit {}, Tally {})
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b: kvisl.TumblingFoldBySource<u64, u64, Tally, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(src(xs[pulled..xs.len()]), per, max, Digit {}, Tally {})
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole: kvisl.TumblingFoldBySource<u64, u64, Tally, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(src(xs), per, max, Digit {}, Tally {})
+    let c: kvisl.TumblingFoldBySource<u64, u64, Tally, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(src(xs), per, max, Digit {}, Tally {})
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_quiet_by(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.quiet_by(src(xs), per, max, Digit {})
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.quiet_by(src(xs[pulled..xs.len()]), per, max, Digit {})
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.quiet_by(src(xs), per, max, Digit {})
+    let c = kvisl.quiet_by(src(xs), per, max, Digit {})
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_changes_by(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.changes_by(src(xs), max, Digit {})
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.changes_by(src(xs[pulled..xs.len()]), max, Digit {})
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.changes_by(src(xs), max, Digit {})
+    let c = kvisl.changes_by(src(xs), max, Digit {})
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_skip_ahead(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.skip_ahead(src(xs), per, At { now: 50 })
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.skip_ahead(src(xs[pulled..xs.len()]), per, At { now: 50 })
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.skip_ahead(src(xs), per, At { now: 50 })
+    let c = kvisl.skip_ahead(src(xs), per, At { now: 50 })
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_take_before(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.take_before(src(xs), 90)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.take_before(src(xs[pulled..xs.len()]), 90)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.take_before(src(xs), 90)
+    let c = kvisl.take_before(src(xs), 90)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_skip_before(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.skip_before(src(xs), 40)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.skip_before(src(xs[pulled..xs.len()]), 40)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.skip_before(src(xs), 40)
+    let c = kvisl.skip_before(src(xs), 40)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_dedup(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.dedup(src(xs))
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.dedup(src(xs[pulled..xs.len()]))
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.dedup(src(xs))
+    let c = kvisl.dedup(src(xs))
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_distinct(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.distinct(src(xs), max)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.distinct(src(xs[pulled..xs.len()]), max)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.distinct(src(xs), max)
+    let c = kvisl.distinct(src(xs), max)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_pairwise(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.pairwise(src(xs))
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.pairwise(src(xs[pulled..xs.len()]))
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.pairwise(src(xs))
+    let c = kvisl.pairwise(src(xs))
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_window(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.window(src(xs), max)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.window(src(xs[pulled..xs.len()]), max)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.window(src(xs), max)
+    let c = kvisl.window(src(xs), max)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_batch(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.batch(src(xs), max)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.batch(src(xs[pulled..xs.len()]), max)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.batch(src(xs), max)
+    let c = kvisl.batch(src(xs), max)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_take(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.take(src(xs), 9)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.take(src(xs[pulled..xs.len()]), 9)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.take(src(xs), 9)
+    let c = kvisl.take(src(xs), 9)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_skip(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.skip(src(xs), 9)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.skip(src(xs[pulled..xs.len()]), 9)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.skip(src(xs), 9)
+    let c = kvisl.skip(src(xs), 9)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_skip_last(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.skip_last(src(xs), max)
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.skip_last(src(xs[pulled..xs.len()]), max)
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.skip_last(src(xs), max)
+    let c = kvisl.skip_last(src(xs), max)
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+priv fn goes_on_default_if_empty(mut t: std.Tape, xs: [kvisl.Stamped<u64>], per: u64, max: u64, k: u64) -> bool {
+    let a = kvisl.default_if_empty(src(xs), kvisl.Stamped { at: 1u64, value: 1u64 })
+    let out = first(mut a, k)
+    let pulled = a.source.pulled
+    let text = kvisl.save(a.op)
+    let b = kvisl.default_if_empty(src(xs[pulled..xs.len()]), kvisl.Stamped { at: 1u64, value: 1u64 })
+    // Once the input has ended there is nothing to go on with, and it may be refused.
+    if (try kvisl.restore(mut b.op, text)).is_err() { return pulled == xs.len() }
+    for x in first(mut b, 10_000) { out.push(x.clone()) }
+    let whole = kvisl.default_if_empty(src(xs), kvisl.Stamped { at: 1u64, value: 1u64 })
+    let c = kvisl.default_if_empty(src(xs), kvisl.Stamped { at: 1u64, value: 1u64 })
+    if (try kvisl.restore(mut c.op, damage(mut t, text))).is_ok() { let _ = first(mut c, 100) }
+    out == first(mut whole, 10_000)
+}
+
+test "every operator goes on from a saved state as if it had not stopped, and a damaged one does no harm" {
+    verify.property(seed: 111, trials: 1000) { mut t =>
+        let xs = timed(mut t, true)
+        let per = 1 + t.pick(20)
+        let max = 1 + t.pick(5)
+        let k = t.pick(20)
+        if !goes_on_throttle(mut t, xs, per, max, k) { return false }
+        if !goes_on_limit(mut t, xs, per, max, k) { return false }
+        if !goes_on_debounce(mut t, xs, per, max, k) { return false }
+        if !goes_on_sample(mut t, xs, per, max, k) { return false }
+        if !goes_on_tumbling(mut t, xs, per, max, k) { return false }
+        if !goes_on_batch_within(mut t, xs, per, max, k) { return false }
+        if !goes_on_tumbling_fold(mut t, xs, per, max, k) { return false }
+        if !goes_on_sessions(mut t, xs, per, max, k) { return false }
+        if !goes_on_quiet(mut t, xs, per, max, k) { return false }
+        if !goes_on_reorder(mut t, xs, per, max, k) { return false }
+        if !goes_on_resample(mut t, xs, per, max, k) { return false }
+        if !goes_on_hopping_fold(mut t, xs, per, max, k) { return false }
+        if !goes_on_tumbling_fold_by(mut t, xs, per, max, k) { return false }
+        if !goes_on_quiet_by(mut t, xs, per, max, k) { return false }
+        if !goes_on_changes_by(mut t, xs, per, max, k) { return false }
+        if !goes_on_skip_ahead(mut t, xs, per, max, k) { return false }
+        if !goes_on_take_before(mut t, xs, per, max, k) { return false }
+        if !goes_on_skip_before(mut t, xs, per, max, k) { return false }
+        if !goes_on_dedup(mut t, xs, per, max, k) { return false }
+        if !goes_on_distinct(mut t, xs, per, max, k) { return false }
+        if !goes_on_pairwise(mut t, xs, per, max, k) { return false }
+        if !goes_on_window(mut t, xs, per, max, k) { return false }
+        if !goes_on_batch(mut t, xs, per, max, k) { return false }
+        if !goes_on_take(mut t, xs, per, max, k) { return false }
+        if !goes_on_skip(mut t, xs, per, max, k) { return false }
+        if !goes_on_skip_last(mut t, xs, per, max, k) { return false }
+        if !goes_on_default_if_empty(mut t, xs, per, max, k) { return false }
+        true
+    }
+}
+
+/// Sums up the values of one key.
+@derive(Copy, std.Json)
+priv struct Sums { sum: u64 = 0 }
+impl kvisl.Step<kvisl.Stamped<u64>, u64> for Sums {
+    fn step(mut r: Self, move x: kvisl.Stamped<u64>) -> u64 { r.sum += x.value; r.sum }
+}
+
+test "scan and scan_by keep what the caller's step remembers" {
+    let xs = stamps([(1, 11), (2, 22), (3, 31), (4, 42), (5, 51)])
+    let a: kvisl.ScanBySource<kvisl.Stamped<u64>, Sums, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.scan_by(src(xs[0..3]), 4, Digit {}, Sums {})
+    let _: Vec<u64> = all_of(mut a)
+    let b: kvisl.ScanBySource<kvisl.Stamped<u64>, Sums, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.scan_by(src(xs[3..5]), 4, Digit {}, Sums {})
+    kvisl.restore(mut b.op, kvisl.save(a.op))?
+    let sums: Vec<u64> = all_of(mut b)
+    assert sums == [64, 93]
+    let c: kvisl.ScanSource<kvisl.Stamped<u64>, Sums, ListSource<kvisl.Stamped<u64>>> = kvisl.scan(src(xs[0..3]), Sums {})
+    let _: Vec<u64> = all_of(mut c)
+    let d: kvisl.ScanSource<kvisl.Stamped<u64>, Sums, ListSource<kvisl.Stamped<u64>>> = kvisl.scan(src(xs[3..5]), Sums {})
+    kvisl.restore(mut d.op, kvisl.save(c.op))?
+    let more: Vec<u64> = all_of(mut d)
+    assert more == [106, 157]
+}
+
+priv fn all_of<I: std.Iter<u64>>(mut source: I) -> Vec<u64> { first(mut source, 1000) }
+
+test "a chain goes on if each operator of it does" {
+    verify.property(seed: 112, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let whole = all(kvisl.tumbling(kvisl.reorder(src(xs), 9, 5), 20, 3))
+        let a = kvisl.tumbling(kvisl.reorder(src(xs), 9, 5), 20, 3)
+        let out = first(mut a, t.pick(6))
+        let pulled = a.source.source.pulled
+        let b = kvisl.tumbling(kvisl.reorder(src(xs[pulled..xs.len()]), 9, 5), 20, 3)
+        if (try kvisl.restore(mut b.source.op, kvisl.save(a.source.op))).is_err() { return pulled == xs.len() }
+        kvisl.restore(mut b.op, kvisl.save(a.op)) catch { _ => return false }
+        for x in all(move b) { out.push(x.clone()) }
+        out == whole
+    }
+}
+
+test "a state for other settings is refused, and changes nothing" {
+    // It stops when 12 has shown that the first window is over.
+    let a = kvisl.tumbling(src(stamps([(1, 1), (12, 2)])), 10, 5)
+    assert a.next().is_some()
+    let text = kvisl.save(a.op)
+    let wider = kvisl.tumbling(src(stamps([(14, 4)])), 20, 5)
+    assert (try kvisl.restore(mut wider.op, text)) is .Err(_)
+    assert (try kvisl.restore(mut wider.op, "")) is .Err(_)
+    assert all(move wider) == [kvisl.Tumbled { start: 0, items: stamps([(14, 4)]), more: false, cut: true }]
+    let same = kvisl.tumbling(src(stamps([(14, 4)])), 10, 5)
+    kvisl.restore(mut same.op, text)?
+    assert all(move same) == [kvisl.Tumbled { start: 10, items: stamps([(12, 2), (14, 4)]), more: false, cut: true }]
+}
+
+test "many keys find their places again" {
+    let xs: Vec<kvisl.Stamped<u64>> = [kvisl.Stamped { at: i / 100, value: i % 40 } for i in 0u64..1000]
+    let a: kvisl.TumblingFoldBySource<u64, u64, Amount, ByValue, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(src(xs), 5, 100, ByValue {}, Amount {})
+    let out = first(mut a, 1)
+    let b: kvisl.TumblingFoldBySource<u64, u64, Amount, ByValue, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(src(xs[a.source.pulled..xs.len()]), 5, 100, ByValue {}, Amount {})
+    kvisl.restore(mut b.op, kvisl.save(a.op))?
+    for x in first(mut b, 1000) { out.push(x) }
+    let whole: kvisl.TumblingFoldBySource<u64, u64, Amount, ByValue, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(src(xs), 5, 100, ByValue {}, Amount {})
+    assert out == first(mut whole, 1000) && out.len() == 80
+}
