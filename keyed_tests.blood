@@ -16,7 +16,7 @@ impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Tally {
     fn finish(mut f: Self) -> u64 { std.mem.replace(mut f.sum, 0) }
 }
 
-priv fn keyed(key: u64, start: u64, value: u64, more: bool) -> kvisl.Keyed<u64> { kvisl.Keyed { key, start, value, more } }
+priv fn keyed(key: u64, start: u64, value: u64, more: bool, cut: bool = false) -> kvisl.Keyed<u64> { kvisl.Keyed { key, start, value, more, cut } }
 
 test "tumbling_fold_by gives one result per key and window" {
     let xs = stamps([(1, 12), (2, 21), (5, 22), (13, 31), (47, 42), (48, 41)])
@@ -25,8 +25,9 @@ test "tumbling_fold_by gives one result per key and window" {
         keyed(2, 0, 2034, false),
         keyed(1, 0, 1021, false),
         keyed(1, 10, 1031, false),
-        keyed(2, 40, 1042, false),
-        keyed(1, 40, 1041, false),
+        // The input ended before this window did.
+        keyed(2, 40, 1042, false, true),
+        keyed(1, 40, 1041, false, true),
     ]
     let none: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(stamps([])), 10, 5, Digit {}, Tally {}))
     assert none.is_empty()
@@ -40,7 +41,7 @@ test "more keys than the bound give partial results" {
         keyed(2, 0, 1002, true),
         keyed(3, 0, 1003, false),
         keyed(1, 0, 1021, false),
-        keyed(1, 10, 1001, false),
+        keyed(1, 10, 1001, false, true),
     ]
 }
 
@@ -60,6 +61,8 @@ priv fn by_key(xs: [kvisl.Stamped<u64>], width: u64) -> Vec<kvisl.Keyed<u64>> {
         }
         if !known { out.push(keyed(key, start, 1000 + xs[i].value, false)) }
     }
+    // Those of the last window, which the end cuts short.
+    for k in mut out { k.cut = k.start == now[xs.len() - 1] / width * width }
     out
 }
 
@@ -262,7 +265,7 @@ test "tumbling_fold_by with more keys than it looks at one by one" {
             }
             if place is .Some(p) { part[p].value += 1 } else { part.push(kvisl.Keyed { key: xs[i].value, start, value: 1, more: false }) }
         }
-        for k in part { want.push(k) }
+        for k in part { want.push(kvisl.Keyed { cut: true, ..k }) }
         all(kvisl.tumbling_fold_by(ListSource.new(xs.clone()), 10, max, ByValue {}, Amount {})) == want
     }
 }

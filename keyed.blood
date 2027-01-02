@@ -15,6 +15,9 @@ pub struct Keyed<B> {
     /// Whether this may be only a part: the window had more keys than the bound, and another
     /// result for the same key and window may follow.
     pub more: bool,
+    /// Whether the input ended, or its task was cancelled, before the window was known to be over. Then
+    /// items may be missing, and keys too.
+    pub cut: bool = false,
 }
 
 priv struct Group<F> { key: u64, f: F }
@@ -36,6 +39,7 @@ priv struct Groups<F, R> {
     ready: Vec<Group<F>> = [],
     ready_start: u64 = 0,
     ready_more: bool = false,
+    ready_cut: bool = false,
     done: bool = false,
 }
 
@@ -47,11 +51,12 @@ priv fn groups_close<F: std.Storable, R>(mut g: Groups<F, R>, more: bool) {
     g.ready = move open
     g.ready_start = g.window * g.width
     g.ready_more = more
+    g.ready_cut = g.done
 }
 
 /// Time has moved on. Only called when no keys are ready.
-priv fn groups_at<F: std.Storable, R>(mut g: Groups<F, R>, at: u64) {
-    let window = seen(mut g.clock, at) / g.width
+priv fn groups_at<F: std.Storable, R>(mut g: Groups<F, R>, now: u64) {
+    let window = now / g.width
     if window == g.window { return }
     groups_close(mut g, false)
     g.window = window
@@ -61,7 +66,8 @@ priv fn groups_at<F: std.Storable, R>(mut g: Groups<F, R>, at: u64) {
 priv const FEW: u64 = 16
 
 priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable>(mut g: Groups<F, R>, move item: Stamped<T>) {
-    groups_at(mut g, item.at)
+    let now = seen(mut g.clock, item.at)
+    groups_at(mut g, now)
     let key = g.route.key(item)
     let n = g.open.len()
     if n <= FEW {
@@ -83,11 +89,11 @@ priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + st
     let f = g.blank.clone()
     f.add(move item)
     g.open.push(Group { key, f: move f })
-    let now = g.open.len()
-    if now == FEW + 1 {
-        for i in 0..now { g.places.insert(g.open[i].key, i) }
-    } else if now > FEW {
-        g.places.insert(key, now - 1)
+    let count = g.open.len()
+    if count == FEW + 1 {
+        for i in 0..count { g.places.insert(g.open[i].key, i) }
+    } else if count > FEW {
+        g.places.insert(key, count - 1)
     }
 }
 
@@ -97,7 +103,7 @@ priv fn groups_next<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + s
     let last = (try ready.pop()).ok()
     g.ready = move ready
     let .Some(group) = move last else { return .None }
-    .Some(Keyed { key: group.key, start: g.ready_start, value: group.f.finish(), more: g.ready_more })
+    .Some(Keyed { key: group.key, start: g.ready_start, value: group.f.finish(), more: g.ready_more, cut: g.ready_cut })
 }
 
 /// Folds each key of each window. Built by `tumbling_fold_by`.
@@ -114,6 +120,8 @@ pub struct TumblingFoldBySource<T, B, F, R, I> {
 /// It holds the state of at most `max_keys` keys, and of one more while results come out. If a
 /// window has more keys, the results so far come out marked `more` and all keys start again, so
 /// a key may have several partial results in that window. Nothing is discarded.
+///
+/// The results of the last window are marked `cut`, as its time may not be over when the input ends.
 ///
 /// Time is shared by all keys: an item counts as no earlier than the latest one of any key.
 pub fn tumbling_fold_by<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Stamped<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldBySource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
@@ -134,6 +142,9 @@ impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + s
     }
 }
 
+/// How many items came with an earlier time than one before them, and counted as coming at that later time.
+pub fn TumblingFoldBySource.late<T, B, F, R, I>(s: TumblingFoldBySource<T, B, F, R, I>) -> u64 { s.groups.clock.late }
+
 /// `tumbling_fold_by` over a live source. Built by `tumbling_fold_by_live`.
 pub struct TumblingFoldByLiveSource<T, B, F, R, I> {
     priv source: I,
@@ -152,7 +163,10 @@ impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + s
             if move s.source.next() is .Some(live) {
                 match move live {
                     .Item { item } => { groups_put<T, B, F, R>(mut s.groups, move item) }
-                    .Now { at } => { groups_at(mut s.groups, at) }
+                    .Now { at } => {
+                        let now = told(mut s.groups.clock, at)
+                        groups_at(mut s.groups, now)
+                    }
                 }
             } else {
                 s.groups.done = true
@@ -162,6 +176,9 @@ impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + s
         groups_next<T, B, F, R>(mut s.groups)
     }
 }
+
+/// As for `TumblingFoldBySource`. An item also counts if it is earlier than a time that the source told.
+pub fn TumblingFoldByLiveSource.late<T, B, F, R, I>(s: TumblingFoldByLiveSource<T, B, F, R, I>) -> u64 { s.groups.clock.late }
 
 /// Discards an item whose value equals the last one of the same key. The time does not count.
 pub struct ChangesBy<T, R> {

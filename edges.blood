@@ -241,6 +241,10 @@ pub fn send_by<T: std.Storable + std.Portable, F: Route<T>, I: std.Iter<T>>(mut 
 
 /// Says what time it is, in the unit of `Stamped.at` and on the same clock. A program reads a
 /// real clock here; a test makes one up.
+///
+/// It should never go back, so read one that counts from a fixed point, such as `std.sync.wait_clock_ns`, and
+/// not the time of day, which gets corrected. After a correction back by an hour, the time operators would see
+/// no time pass for an hour.
 pub trait Clock {
     fn now(mut c: Self) -> u64
 }

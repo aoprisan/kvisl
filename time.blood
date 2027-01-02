@@ -7,7 +7,10 @@
 ///
 /// When time goes backwards, an operator treats the late item as if it came at the latest time
 /// seen so far. The item keeps its own `at`, and is never discarded for being late. See
-/// docs/adr/0002-time.md.
+/// docs/adr/0002-time.md. `late` counts these items.
+///
+/// So one item with a time far in the future makes all that follow late. If the times come from
+/// somebody else, put `skip_ahead` first.
 namespace kvisl
 
 /// An item and when it happened. The unit is the caller's, as long as every length given to an
@@ -21,10 +24,20 @@ pub struct Stamped<T> {
 /// The latest time seen, which never goes back.
 priv struct Watermark {
     high: u64 = 0,
+    /// How many items came with an earlier time than that.
+    late: u64 = 0,
 }
 
+/// An item with the time `at` came. Gives the time that it counts as having.
+///
 /// A free function and not a method, because a private method stays in its file.
 priv fn seen(mut w: Watermark, at: u64) -> u64 {
+    if at < w.high { w.late += 1 }
+    told(mut w, at)
+}
+
+/// It is now `at`, with no item. A clock that is behind makes nothing late.
+priv fn told(mut w: Watermark, at: u64) -> u64 {
     if at > w.high { w.high = at }
     w.high
 }
@@ -34,19 +47,32 @@ pub struct Throttle {
     priv every: u64,
     priv clock: Watermark,
     priv kept: Option<u64>,
+    priv discarded: u64 = 0,
 }
 
 pub fn Throttle.new(every: u64) -> Throttle requires every > 0 { Throttle { every, clock: Watermark {}, kept: .None } }
 
 pub fn Throttle.offer<T: std.Storable>(mut t: Throttle, move item: Stamped<T>) -> Option<Stamped<T>> {
     let now = seen(mut t.clock, item.at)
-    if t.kept is .Some(kept) { if now - kept < t.every { return .None } }
+    if t.kept is .Some(kept) {
+        if now - kept < t.every {
+            t.discarded += 1
+            return .None
+        }
+    }
     t.kept = .Some(now)
     .Some(move item)
 }
 
 /// Always `.None`: `Throttle` holds nothing back.
 pub fn Throttle.finish<T: std.Storable>(mut _t: Throttle) -> Option<Stamped<T>> { .None }
+
+/// How many items it has discarded so far.
+pub fn Throttle.discarded(t: Throttle) -> u64 { t.discarded }
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn Throttle.late(t: Throttle) -> u64 { t.clock.late }
 
 /// `Throttle` over a source. Built by `throttle`.
 pub struct ThrottleSource<T, I> {
@@ -102,6 +128,10 @@ pub fn Limit.offer<T: std.Storable>(mut l: Limit, move item: Stamped<T>) -> Opti
 /// Always `.None`: `Limit` holds nothing back.
 pub fn Limit.finish<T: std.Storable>(mut _l: Limit) -> Option<Stamped<T>> { .None }
 
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn Limit.late(l: Limit) -> u64 { l.clock.late }
+
 /// How many items it has discarded so far.
 pub fn Limit.discarded(l: Limit) -> u64 { l.discarded }
 
@@ -134,6 +164,7 @@ pub struct Debounce<T> {
     priv clock: Watermark,
     priv since: u64,
     priv held: Option<Stamped<T>>,
+    priv discarded: u64 = 0,
 }
 
 pub fn Debounce.new<T>(quiet: u64) -> Debounce<T> requires quiet > 0 {
@@ -146,19 +177,28 @@ pub fn Debounce.offer<T: std.Storable>(mut d: Debounce<T>, move item: Stamped<T>
     let settled = now - d.since >= d.quiet
     d.since = now
     let before = std.mem.replace(mut d.held, .Some(move item))
-    if settled { move before } else { .None }
+    if settled { return move before }
+    if before.is_some() { d.discarded += 1 }
+    .None
 }
 
 /// Says that it is now `now`, with no new item. Gives the item held, if that makes it quiet for
 /// long enough. Later items count as no earlier than `now`.
 pub fn Debounce.advance<T: std.Storable>(mut d: Debounce<T>, now: u64) -> Option<Stamped<T>> {
-    let now = seen(mut d.clock, now)
+    let now = told(mut d.clock, now)
     if now - d.since < d.quiet { return .None }
     std.mem.take(mut d.held)
 }
 
 /// The last item: the end of the input counts as quiet.
 pub fn Debounce.finish<T: std.Storable>(mut d: Debounce<T>) -> Option<Stamped<T>> { std.mem.take(mut d.held) }
+
+/// How many items it has discarded so far.
+pub fn Debounce.discarded<T>(d: Debounce<T>) -> u64 { d.discarded }
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn Debounce.late<T>(d: Debounce<T>) -> u64 { d.clock.late }
 
 /// `Debounce` over a source. Built by `debounce`.
 pub struct DebounceSource<T, I> {
@@ -188,6 +228,7 @@ pub struct Sample<T> {
     priv clock: Watermark,
     priv period: u64,
     priv held: Option<Stamped<T>>,
+    priv discarded: u64 = 0,
 }
 
 pub fn Sample.new<T>(every: u64) -> Sample<T> requires every > 0 {
@@ -200,13 +241,15 @@ pub fn Sample.offer<T: std.Storable>(mut s: Sample<T>, move item: Stamped<T>) ->
     let moved = period != s.period
     s.period = period
     let before = std.mem.replace(mut s.held, .Some(move item))
-    if moved { move before } else { .None }
+    if moved { return move before }
+    if before.is_some() { s.discarded += 1 }
+    .None
 }
 
 /// Says that it is now `now`, with no new item. Gives the item held, if its period is over.
 /// Later items count as no earlier than `now`.
 pub fn Sample.advance<T: std.Storable>(mut s: Sample<T>, now: u64) -> Option<Stamped<T>> {
-    let period = seen(mut s.clock, now) / s.every
+    let period = told(mut s.clock, now) / s.every
     if period == s.period { return .None }
     s.period = period
     std.mem.take(mut s.held)
@@ -214,6 +257,13 @@ pub fn Sample.advance<T: std.Storable>(mut s: Sample<T>, now: u64) -> Option<Sta
 
 /// The last item of the last period.
 pub fn Sample.finish<T: std.Storable>(mut s: Sample<T>) -> Option<Stamped<T>> { std.mem.take(mut s.held) }
+
+/// How many items it has discarded so far.
+pub fn Sample.discarded<T>(s: Sample<T>) -> u64 { s.discarded }
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn Sample.late<T>(s: Sample<T>) -> u64 { s.clock.late }
 
 /// `Sample` over a source. Built by `sample`.
 pub struct SampleSource<T, I> {
@@ -245,6 +295,9 @@ pub struct Tumbled<T> {
     pub items: Vec<Stamped<T>>,
     /// Whether another part of this same window follows.
     pub more: bool,
+    /// Whether the input ended, or its task was cancelled, before the window was known to be over. Then
+    /// items may be missing.
+    pub cut: bool = false,
 }
 
 /// Groups items into windows of length `width`, side by side. Window `k` covers `k * width` up
@@ -280,7 +333,7 @@ pub fn Tumbling.offer<T: std.Storable>(mut t: Tumbling<T>, move item: Stamped<T>
 /// Says that it is now `now`, with no new item. Gives what is held, if its window is over. Later
 /// items count as no earlier than `now`.
 pub fn Tumbling.advance<T: std.Storable>(mut t: Tumbling<T>, now: u64) -> Option<Tumbled<T>> {
-    let window = seen(mut t.clock, now) / t.width
+    let window = told(mut t.clock, now) / t.width
     if window == t.window { return .None }
     let start = t.window * t.width
     t.window = window
@@ -288,11 +341,15 @@ pub fn Tumbling.advance<T: std.Storable>(mut t: Tumbling<T>, now: u64) -> Option
     .Some(Tumbled { start, items: std.mem.take(mut t.held), more: false })
 }
 
-/// The last window, even though its time may not be over.
+/// The last window, marked `cut`, as its time may not be over.
 pub fn Tumbling.finish<T: std.Storable>(mut t: Tumbling<T>) -> Option<Tumbled<T>> {
     if t.held.is_empty() { return .None }
-    .Some(Tumbled { start: t.window * t.width, items: std.mem.take(mut t.held), more: false })
+    .Some(Tumbled { start: t.window * t.width, items: std.mem.take(mut t.held), more: false, cut: true })
 }
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn Tumbling.late<T>(t: Tumbling<T>) -> u64 { t.clock.late }
 
 /// Groups items into batches of `size`, but holds none for longer than `wait`. A batch starts with
 /// its first item and comes out when it is full, or once `wait` has passed since then.
@@ -329,7 +386,7 @@ pub fn BatchWithin.offer<T: std.Storable>(mut b: BatchWithin<T>, move item: Stam
 /// Says that it is now `now`, with no new item. Gives the batch if `wait` is over. Later items
 /// count as no earlier than `now`.
 pub fn BatchWithin.advance<T: std.Storable>(mut b: BatchWithin<T>, now: u64) -> Option<Vec<Stamped<T>>> {
-    let at = seen(mut b.clock, now)
+    let at = told(mut b.clock, now)
     if b.held.is_empty() || at - b.first < b.wait { return .None }
     .Some(std.mem.take(mut b.held))
 }
@@ -339,6 +396,10 @@ pub fn BatchWithin.finish<T: std.Storable>(mut b: BatchWithin<T>) -> Option<Vec<
     if b.held.is_empty() { return .None }
     .Some(std.mem.take(mut b.held))
 }
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn BatchWithin.late<T>(b: BatchWithin<T>) -> u64 { b.clock.late }
 
 /// `BatchWithin` over a source. Built by `batch_within`.
 pub struct BatchWithinSource<T, I> {
@@ -373,7 +434,7 @@ pub struct TumblingSource<T, I> {
 }
 
 /// The items of `source` in windows of length `width`, holding at most `max` items at once. A
-/// window with no items gives nothing.
+/// window with no items gives nothing. The last one is marked `cut`.
 pub fn tumbling<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, width: u64, max: u64) -> TumblingSource<T, I> requires width > 0 && max > 0 {
     TumblingSource { op: Tumbling.new(width, max), source: move source }
 }
@@ -419,6 +480,7 @@ pub struct TumblingFold<F> {
     priv window: u64,
     priv open: bool,
     priv f: F,
+    priv cut: bool = false,
 }
 
 pub fn TumblingFold.new<F>(width: u64, move f: F) -> TumblingFold<F> requires width > 0 {
@@ -438,7 +500,7 @@ pub fn TumblingFold.offer<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, 
 /// Says that it is now `now`, with no new item. Gives the result of the open window, if it is
 /// over. Later items count as no earlier than `now`.
 pub fn TumblingFold.advance<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>>(mut t: TumblingFold<F>, now: u64) -> Option<Stamped<B>> {
-    let window = seen(mut t.clock, now) / t.width
+    let window = told(mut t.clock, now) / t.width
     if window == t.window { return .None }
     let at = t.window * t.width
     t.window = window
@@ -447,12 +509,21 @@ pub fn TumblingFold.advance<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>
     .Some(Stamped { at, value: t.f.finish() })
 }
 
-/// The result of the last window, even though its time may not be over.
+/// The result of the last window, even though its time may not be over. `cut` is true from then on.
 pub fn TumblingFold.finish<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B>>(mut t: TumblingFold<F>) -> Option<Stamped<B>> {
     if !t.open { return .None }
     t.open = false
+    t.cut = true
     .Some(Stamped { at: t.window * t.width, value: t.f.finish() })
 }
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn TumblingFold.late<F>(t: TumblingFold<F>) -> u64 { t.clock.late }
+
+/// Whether the last result came out because the input ended or its task was cancelled, and not because
+/// its window was over. Then items may be missing from it.
+pub fn TumblingFold.cut<F>(t: TumblingFold<F>) -> bool { t.cut }
 
 /// `TumblingFold` over a source. Built by `tumbling_fold`.
 pub struct TumblingFoldSource<T, F, I> {
@@ -462,6 +533,8 @@ pub struct TumblingFoldSource<T, F, I> {
 
 /// One result of `f` for each window of length `width`, stamped with the window's start. A
 /// window with no items gives nothing. Use `tumbling` if you need the items themselves.
+///
+/// The last window comes out when the input ends, even if its time is not over. `op.cut()` is then true.
 pub fn tumbling_fold<T: std.Storable, F, I: std.Iter<Stamped<T>>>(move source: I, width: u64, move f: F) -> TumblingFoldSource<T, F, I> requires width > 0 {
     TumblingFoldSource { op: TumblingFold.new(width, move f), source: move source }
 }
@@ -482,6 +555,9 @@ pub struct Session<T> {
     pub items: Vec<Stamped<T>>,
     /// Whether another part of this same session follows.
     pub more: bool,
+    /// Whether the input ended, or its task was cancelled, before `gap` was known to have passed. Then
+    /// the session may have gone on.
+    pub cut: bool = false,
 }
 
 /// Groups items into sessions: a session goes on until `gap` passes with no item. At most `max`
@@ -515,16 +591,20 @@ pub fn Sessions.offer<T: std.Storable>(mut s: Sessions<T>, move item: Stamped<T>
 /// Says that it is now `now`, with no new item. Gives what is held, if the session is over. Later
 /// items count as no earlier than `now`.
 pub fn Sessions.advance<T: std.Storable>(mut s: Sessions<T>, now: u64) -> Option<Session<T>> {
-    let now = seen(mut s.clock, now)
-    if now - s.since < s.gap { return .None }
-    s.finish()
-}
-
-/// The last session: the end of the input ends it too.
-pub fn Sessions.finish<T: std.Storable>(mut s: Sessions<T>) -> Option<Session<T>> {
-    if s.held.is_empty() { return .None }
+    let now = told(mut s.clock, now)
+    if now - s.since < s.gap || s.held.is_empty() { return .None }
     .Some(Session { items: std.mem.take(mut s.held), more: false })
 }
+
+/// The last session, marked `cut`, as it might have gone on.
+pub fn Sessions.finish<T: std.Storable>(mut s: Sessions<T>) -> Option<Session<T>> {
+    if s.held.is_empty() { return .None }
+    .Some(Session { items: std.mem.take(mut s.held), more: false, cut: true })
+}
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn Sessions.late<T>(s: Sessions<T>) -> u64 { s.clock.late }
 
 /// `Sessions` over a source. Built by `sessions`.
 pub struct SessionsSource<T, I> {
@@ -534,7 +614,7 @@ pub struct SessionsSource<T, I> {
 
 /// The items of `source` in sessions that end when `gap` passes with no item, holding at most
 /// `max` items at once. A session comes out only when a later item, or the end, shows that it is
-/// over.
+/// over. The one that the end cuts short is marked `cut`.
 pub fn sessions<T: std.Storable, I: std.Iter<Stamped<T>>>(move source: I, gap: u64, max: u64) -> SessionsSource<T, I> requires gap > 0 && max > 0 {
     SessionsSource { op: Sessions.new(gap, max), source: move source }
 }
@@ -555,31 +635,57 @@ priv struct Late<T> {
     clock: Watermark = Watermark {},
     /// The latest time seen.
     latest: u64 = 0,
-    /// In time order. At equal times, in order of arrival.
+    /// The earliest items, the earliest last, so that taking it out moves nothing.
+    early: Vec<Stamped<T>> = [],
+    /// The others, in time order. None is earlier than one in `early`.
     held: Vec<Stamped<T>> = [],
     done: bool = false,
+    /// The latest time of an item that came out.
+    out: u64 = 0,
+    /// How many came out after a later one.
+    missed: u64 = 0,
 }
 
+/// At equal times, items stay in order of arrival.
 priv fn late_put<T: std.Storable>(mut l: Late<T>, move item: Stamped<T>) {
     l.latest = seen(mut l.clock, item.at)
-    // From the end, because most items are not late.
-    let place = l.held.len()
-    while place > 0 && l.held[place - 1].at > item.at { place -= 1 }
-    let put = (try l.held.insert(place, move item)).is_ok()
+    let first = if !l.held.is_empty() { l.held[0].at } else if !l.early.is_empty() { l.early[0].at } else { 0 }
+    let put = if item.at >= first {
+        // From the end, because most items are not late.
+        let place = l.held.len()
+        while place > 0 && l.held[place - 1].at > item.at { place -= 1 }
+        (try l.held.insert(place, move item)).is_ok()
+    } else {
+        let place: u64 = 0
+        while place < l.early.len() && l.early[place].at > item.at { place += 1 }
+        (try l.early.insert(place, move item)).is_ok()
+    }
     assert put
 }
 
+priv fn late_count<T>(l: Late<T>) -> u64 { l.early.len() + l.held.len() }
+
 /// Whether the earliest item held may come out. What is held never has a time after `latest`.
 priv fn late_ready<T>(l: Late<T>) -> bool {
-    !l.held.is_empty() && (l.done || l.held.len() >= l.max || l.latest - l.held[0].at >= l.wait)
+    let n = l.early.len()
+    if n + l.held.len() == 0 { return false }
+    let first = if n > 0 { l.early[n - 1].at } else { l.held[0].at }
+    l.done || late_count(l) >= l.max || l.latest - first >= l.wait
 }
 
+/// Each item moves from `held` to `early` at most once, so this takes the same time on average however many
+/// are held.
 priv fn late_first<T: std.Storable>(mut l: Late<T>) -> Option<Stamped<T>> {
     // Taken out and put back because of compiler finding 3 in CLAUDE.md.
-    let held = std.mem.take(mut l.held)
-    let first = (try held.remove(0)).ok()
-    l.held = move held
-    first
+    let early = std.mem.take(mut l.early)
+    if early.is_empty() {
+        early = std.mem.take(mut l.held)
+        early.reverse()
+    }
+    let first = (try early.pop()).ok()
+    l.early = move early
+    if first is .Some(item) { if item.at < l.out { l.missed += 1 } else { l.out = item.at } }
+    move first
 }
 
 /// Puts late items back in their place. Built by `reorder`.
@@ -596,7 +702,8 @@ pub struct ReorderSource<T, I> {
 /// output is in time order, and items with the same time stay in order of arrival.
 ///
 /// It holds at most `max` items. When it is full, the earliest comes out before the next item is
-/// asked for. Nothing is discarded: an item that is too late still comes out, after newer ones.
+/// asked for. Nothing is discarded: an item that is too late still comes out, after newer ones, and
+/// `too_late` counts it.
 ///
 /// For a channel that may go quiet, use `reorder_live`. Over a channel, bind this with `let`
 /// before you pass it on: see "Chains over a channel" in the README.
@@ -609,7 +716,10 @@ impl<T: std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> for ReorderS
         while !r.late.done && !late_ready(r.late) {
             if move r.source.next() is .Some(item) { late_put(mut r.late, move item) } else { r.late.done = true }
         }
-        if r.late.held.is_empty() { return .None }
         late_first(mut r.late)
     }
 }
+
+/// How many items came out after one with a later time, because they came more than `wait` late or there was
+/// no room to wait. If this is not 0, the output was not in time order.
+pub fn ReorderSource.too_late<T, I>(r: ReorderSource<T, I>) -> u64 { r.late.missed }

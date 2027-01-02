@@ -17,6 +17,7 @@ priv struct Hops<F> {
     /// The earliest start first.
     open: Vec<OpenWindow<F>> = [],
     done: bool = false,
+    cut: bool = false,
 }
 
 /// Whether the earliest window is over. No window starts after `now`.
@@ -27,19 +28,21 @@ priv fn hops_ready<F>(h: Hops<F>) -> bool {
 priv fn hops_put<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone>(mut h: Hops<F>, move item: Stamped<T>) {
     h.now = seen(mut h.clock, item.at)
     // The first window that has not ended, and the last one that has started.
-    let next: u64 = if h.now >= h.width { (h.now - h.width) / h.every + 1 } else { 0 }
+    let next: Option<u64> = .Some(if h.now >= h.width { (h.now - h.width) / h.every + 1 } else { 0 })
     let last = h.now / h.every
     for w in mut h.open {
         if h.now - w.start < h.width {
             w.f.add(Stamped { at: item.at, value: item.value.clone() })
-            next = w.start / h.every + 1
+            next = after(w.start / h.every, 1)
         }
     }
-    while next <= last {
+    while next is .Some(n) {
+        if n > last { break }
         let f = h.blank.clone()
         f.add(Stamped { at: item.at, value: item.value.clone() })
-        h.open.push(OpenWindow { start: next * h.every, f: move f })
-        next += 1
+        h.open.push(OpenWindow { start: n * h.every, f: move f })
+        // `.None` past the largest number there is.
+        next = after(n, 1)
     }
 }
 
@@ -49,6 +52,8 @@ priv fn hops_first<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + st
     let first = (try open.remove(0)).ok()
     h.open = move open
     let .Some(w) = move first else { return .None }
+    // Only at the end, and then not for a window whose time is over all the same.
+    h.cut = h.now - w.start < h.width
     .Some(Stamped { at: w.start, value: w.f.finish() })
 }
 
@@ -67,7 +72,8 @@ pub struct HoppingFoldSource<T, B, F, I> {
 ///
 /// The results come out in the order of the windows. A window with no items gives nothing. No
 /// window starts before time 0, so the first ones after it hold fewer items. At the end, the
-/// windows that are still open come out too, although their time is not over.
+/// windows that are still open come out too, although their time is not over. `cut` is true after each of
+/// those.
 ///
 /// It holds no items, but one state of `f` for each open window: `width / every` of them,
 /// rounded up, and up to twice as many while results come out. Each item is cloned into each
@@ -84,6 +90,13 @@ impl<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.
         hops_first<T, B, F>(mut s.hops)
     }
 }
+
+/// Whether the last result came out because the input ended or its task was cancelled, and not because its
+/// window was over. Then items may be missing from it.
+pub fn HoppingFoldSource.cut<T, B, F, I>(s: HoppingFoldSource<T, B, F, I>) -> bool { s.hops.cut }
+
+/// How many items came with an earlier time than one before them, and counted as coming at that later time.
+pub fn HoppingFoldSource.late<T, B, F, I>(s: HoppingFoldSource<T, B, F, I>) -> u64 { s.hops.clock.late }
 
 /// `hopping_fold` over a live source. Built by `hopping_fold_live`.
 pub struct HoppingFoldLiveSource<T, B, F, I> {
@@ -103,7 +116,7 @@ impl<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.
             if move s.source.next() is .Some(live) {
                 match move live {
                     .Item { item } => { hops_put<T, B, F>(mut s.hops, move item) }
-                    .Now { at } => { s.hops.now = seen(mut s.hops.clock, at) }
+                    .Now { at } => { s.hops.now = told(mut s.hops.clock, at) }
                 }
             } else {
                 s.hops.done = true
@@ -112,3 +125,9 @@ impl<T: std.Storable + std.Clone, B: std.Storable, F: Fold<Stamped<T>, B> + std.
         hops_first<T, B, F>(mut s.hops)
     }
 }
+
+/// As for `HoppingFoldSource`.
+pub fn HoppingFoldLiveSource.cut<T, B, F, I>(s: HoppingFoldLiveSource<T, B, F, I>) -> bool { s.hops.cut }
+
+/// As for `HoppingFoldSource`. An item also counts if it is earlier than a time that the source told.
+pub fn HoppingFoldLiveSource.late<T, B, F, I>(s: HoppingFoldLiveSource<T, B, F, I>) -> u64 { s.hops.clock.late }

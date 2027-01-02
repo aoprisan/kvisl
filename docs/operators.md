@@ -20,6 +20,7 @@ An operator with a time gives its result when the next item shows that the time 
 | notice that a sensor has stopped | [`quiet`](#quiet) or [`quiet_by`](#quiet_by) |
 | compare two sensors | [`with_latest`](#with_latest) or [`combine_latest`](#combine_latest) |
 | do something every second | [`every`](#every) |
+| keep out times that cannot be right | [`skip_ahead`](#skip_ahead) |
 | fix the order of late items | [`reorder`](#reorder) |
 | try again after an error | [`recover`](#recover) |
 | pass many small items between threads quickly | [`batch_within`](#batch_within), then [`flatten`](#flatten) |
@@ -160,6 +161,12 @@ After an error, goes on with the source that your `Recover` gives. For retries a
 
 ## Slow down
 
+### skip_ahead
+
+Drops an item whose time is more than `most` ahead of a clock, and counts it. Put it first if the times come from somebody else: one item far in the future would make all that follow count as late. In the picture the clock says 20, so 35 cannot be right.
+
+![skip_ahead](img/skip_ahead.svg)
+
 ### throttle
 
 Keeps an item, then drops everything for a while.
@@ -200,37 +207,37 @@ Gives groups of `n` items, but holds none for longer than `wait`: a group also e
 
 ### tumbling
 
-Groups the items of each window. A window with more than `max` comes in parts, marked `more`.
+Groups the items of each window. A window with more than `max` comes in parts, marked `more`. The last one is marked `cut`, as the input may have ended before the window did.
 
 ![tumbling](img/tumbling.svg)
 
 ### tumbling_fold
 
-Gives one result of your `Fold` for each window, and holds no items.
+Gives one result of your `Fold` for each window, and holds no items. `op.cut()` says whether the last one came out because the input ended.
 
 ![tumbling_fold](img/tumbling_fold.svg)
 
 ### tumbling_fold_by
 
-Gives one result for each key and window. In the picture the tens are the sensor, and `s1=23` is the sum of sensor 1.
+Gives one result for each key and window. In the picture the tens are the sensor, and `s1=23` is the sum of sensor 1. The results of the last window are marked `cut`.
 
 ![tumbling_fold_by](img/tumbling_fold_by.svg)
 
 ### hopping_fold
 
-Gives one result for each of many overlapping windows. Here each window is 20 long, and a new one starts every 10.
+Gives one result for each of many overlapping windows. Here each window is 20 long, and a new one starts every 10. `cut()` says whether the last result came out because the input ended.
 
 ![hopping_fold](img/hopping_fold.svg)
 
 ### sessions
 
-Groups items that come close together. A gap starts a new group.
+Groups items that come close together. A gap starts a new group. The one that the end cuts short is marked `cut`.
 
 ![sessions](img/sessions.svg)
 
 ### reorder
 
-Puts late items back in order. Waits for a while, and holds at most `max` items.
+Puts late items back in order. Waits for a while, and holds at most `max` items. `too_late()` counts those that could not be put back.
 
 ![reorder](img/reorder.svg)
 
@@ -335,4 +342,4 @@ These work like the operator without `_live`, after `from_channel_live`. They al
 | `Fold<A, B>` | `add(item)`, and `finish() -> B`, which also starts afresh | `fold`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold` |
 | `Route<T>` | `key(item) -> u64` | `tumbling_fold_by`, `scan_by`, `changes_by`, `quiet_by`, `send_by` |
 | `Recover<E, I>` | `after(error, given) -> Option<I>` | `recover` |
-| `Clock` | `now() -> u64` | `from_channel_live`, `every` |
+| `Clock` | `now() -> u64` | `from_channel_live`, `every`, `skip_ahead` |

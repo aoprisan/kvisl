@@ -24,5 +24,5 @@ And a `Step` sees all keys mixed. A running total for each sensor needed a struc
 | `tumbling_fold_by` | 5 to 8 | 7 | 143 to 172 | 7 to 16 |
 
 - With room for 900 of 1000 keys in turn, so that every item makes it forget one, `changes_by` takes 31 ns.
-- `quiet_by` still walks past the keys that it has reported as silent and that never came back.
+- `quiet_by` still walked past the keys that it had reported as silent and that never came back. ADR 38 changes that.
 - `Recent` is checked against a plain list with a property test, and each operator against its list version.

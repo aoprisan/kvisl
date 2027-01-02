@@ -43,5 +43,11 @@ Milestones 1 to 7 are done.
 37. **Ticks.** Done. `every` gives a tick at even times and waits for it. Late ones come as one, with a count. `Ticks` is the pure part. Checked with a property test against a list version, in virtual time, and with threads.
 38. **Ticks in your own unit.** Done. `every_in` is `every` with the period and the times in a unit of the caller's, ADR 33.
 39. **Fit for daily use.** Done. A test that everything that waits ends with its scope, sanitizers in CI, `just deep` every night with new input, a changelog.
+40. **Times that cannot be right.** Done. `skip_ahead` and its live form, and no operator traps at the end of the range. Checked with a property test over the whole range of times.
+41. **Clocks that are set back.** Done. `every` starts a new grid. Checked in virtual time.
+42. **What the last window is worth.** Done. `cut`, and counters for late and discarded items. Checked with property tests against list versions.
+43. **Many held, many silent.** Done. `reorder` and `quiet_by` take the same time however much they hold.
+44. **Everything at once, for long.** Done. `examples/soak.blood` and `tools/soak.py`, in CI for 30 seconds and every night for 30 minutes.
+45. **After a restart.** Decided, ADR 37: no state on disk. A property test shows that a replay gives the same windows.
 
-Out of scope: Rx compatibility, subjects, schedulers, distributed streams.
+Out of scope: state on disk, Rx compatibility, subjects, schedulers, distributed streams.

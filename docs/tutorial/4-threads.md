@@ -109,7 +109,7 @@ test "a channel that goes quiet" {
 }
 ```
 
-In a program, the clock returns the real time, in the same unit as your items. The rest stays the same.
+In a program, the clock returns the real time, in the same unit as your items. Take one that is never set, such as `std.sync.wait_clock_ns`, and not the time of day. The rest stays the same.
 
 ## Something every second
 

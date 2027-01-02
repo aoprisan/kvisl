@@ -261,6 +261,18 @@ test "picture: throttle" {
     assert out == ["1:1", "18:4", "33:6"]
 }
 
+/// Goes by the clock that the sensor should have.
+struct Noon {}
+impl kvisl.Clock for Noon { fn now(mut _c: Self) -> u64 { 20 } }
+
+test "picture: skip_ahead" {
+    let source = timed([(1, 1), (8, 2), (35, 3), (14, 4), (22, 5)], 40)
+    let s = kvisl.skip_ahead(move source, 5, Noon {})
+    let out: Vec<str> = []
+    while s.next() is .Some(x) { out.push("${s.source.now}:${x.value}") }
+    assert out == ["1:1", "8:2", "14:4", "22:5"]
+}
+
 test "picture: limit" {
     let source = timed([(1, 1), (3, 2), (5, 3), (12, 4), (24, 5), (26, 6), (28, 7)], 40)
     let s = kvisl.limit(move source, 2, 10)

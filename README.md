@@ -6,16 +6,16 @@ Pull-based streams with backpressure for Blood.
 
 The name: From Icelandic kvísl, a branch or fork of a river.
 
-**Status:** version 0.2, for Blood 0.0.30 only. The operators are meant to be complete and correct, and this is what is checked: each against a plain
+**Status:** version 0.3, for Blood 0.0.30 only. The operators are meant to be complete and correct, and this is what is checked: each against a plain
 list version on random input, on every push also in release and with the address and thread sanitizers, and every night with thousands of inputs that
-nobody has tried. What we cannot give is a stable compiler underneath. How the version numbers work is in the [changelog](CHANGELOG.md).
+nobody has tried and half an hour of everything at once. What we cannot give is a stable compiler underneath. How the version numbers work is in the [changelog](CHANGELOG.md).
 
 **[Tutorial](docs/README.md)** · **[Operators, with pictures](docs/operators.md)**
 
 To use it in your project, with Blood 0.0.30.
 
 ```sh
-blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.2.3
+blood pkg add https://github.com/aoprisan/kvisl.git --name=kvisl --tag=v0.3.0
 ```
 
 To work on kvisl itself:
@@ -64,14 +64,14 @@ A source is any `std.Iter<T>`. Each operator wraps a source and is a source, so 
 |---|---|
 | Ticks | `every` and `every_in`, a source that waits until the next one is due |
 | Items | `dedup`, `distinct`, `scan`, `scan_by`, `filter`, `take`, `take_while`, `take_last`, `skip`, `skip_while`, `skip_last`, `default_if_empty`, `until_error`, `recover`, `pairwise`, `window`, `batch`, `flatten` |
-| Time | `throttle`, `limit`, `debounce`, `sample`, `batch_within`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `take_before`, `skip_before`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
+| Time | `skip_ahead`, `throttle`, `limit`, `debounce`, `sample`, `batch_within`, `tumbling`, `tumbling_fold`, `tumbling_fold_by`, `hopping_fold`, `sessions`, `reorder`, `take_before`, `skip_before`, `changes_by`, `resample`, `quiet`, `quiet_by`, over `Stamped<T>` |
 | Several inputs | `concat`, `merge`, `merge_all`, `zip`, `merge_by_time`, `merge_all_by_time`, `with_latest`, `combine_latest` |
 | One result | `fold` |
-| Live | `take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `batch_within_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
+| Live | `skip_ahead_live`, `take_before_live`, `skip_before_live`, `reorder_live`, `debounce_live`, `sample_live`, `batch_within_live`, `tumbling_live`, `tumbling_fold_live`, `tumbling_fold_by_live`, `hopping_fold_live`, `sessions_live`, `resample_live`, `quiet_live`, `quiet_by_live` |
 | Threads | `channel`, `from_channel`, `from_channel_live`, `send_all`, `send_or_discard`, `send_latest`, `send_each`, `send_by`, `parallel` |
 
 - Every buffer has a bound that you choose. `tumbling` and `sessions` give a group that is too big in parts, marked `more`. `tumbling_fold` holds no items at all.
-- `dedup`, `distinct`, `filter`, `skip`, `skip_while`, `throttle`, `limit`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
+- `dedup`, `distinct`, `filter`, `skip`, `skip_while`, `skip_ahead`, `throttle`, `limit`, `debounce`, `sample` and `with_latest` (on its right input) discard items, and say so in their docs.
 - `with_latest(temperature, pressure)` gives each temperature with the pressure at that time, even if the two report at different rates.
 - `take_before` stops at a time and `skip_before` starts at one. `take_before_live` also stops a quiet channel on time. It does not close the channel: do that when you are done, or the producer may wait for room.
 - `take_while`, `take_before` and `zip` may take one item more than they give. `take_stopper` and `take_unpaired` hand it back.
@@ -137,6 +137,15 @@ let windows = kvisl.tumbling_live(move ordered, 60 * SECOND, 1000)
 
 The first operator can take `from_channel(ch)` directly. If you see `view_escapes`, a `let` is missing. `chain_tests.blood` has more of these.
 
+## In a program that runs for months
+
+- **Use a clock that is never set**, such as `std.sync.wait_clock_ns`, for the stamps and for every `Clock`. The time of day gets corrected. If it goes back by an hour, the time operators see no time pass for an hour. `every` starts a new grid then and goes on.
+- **Put `skip_ahead` first if the times come from somebody else.** The time operators believe the time of each item, and one that is far in the future makes all that follow count as late, for good. `skip_ahead(source, most, clock)` discards and counts what is more than `most` ahead of the clock, and `skip_ahead_live` does so after `from_channel_live`.
+- **Look at `cut` before you believe the last result.** When the input ends or the task is cancelled, the open window comes out too, and items may be missing from it. `Tumbled`, `Session` and `Keyed` have a field for it. After `tumbling_fold` ask `op.cut()`, and after `hopping_fold` ask `cut()`.
+- **Write down the counters.** `late()` says how many items came after a later one, `too_late()` of `reorder` how many it could not put back in place, `discarded()` what `throttle`, `limit`, `debounce`, `sample` and `skip_ahead` dropped, `forgotten()` how many keys did not fit, and `set_back()` how often the clock of `every` went back.
+- **Nothing is on disk.** A restart loses the open windows. Keep the items somewhere that can give them again, and after a restart read from the start of the first window whose result you do not have. The same items give the same results ([ADR 37](docs/adr/0037-starting-again.md)).
+- **A key is a number.** If you make it from a name with a hash, two names can get the same one, and nothing notices.
+
 ## Speed
 
 `just bench` runs each pipeline next to the same work as a hand-written loop, over 20,000 items. Three runs on a shared cloud machine, median times:
@@ -171,6 +180,8 @@ So avoid a bound of 1 unless you need it, and send tiny items in batches.
 | 1.25 ms | 1250 µs | 1200 µs | 642 µs | 329 µs |
 
 It pays off for work of about 10 µs and more.
+
+`reorder` takes about the same time per item whether it holds ten or ten thousand, and `quiet_by` whether ten keys are silent or ten thousand: under 30 ns on the same kind of machine.
 
 The reasons behind the design are in `docs/adr`. See `PLAN.md` for what is done and what comes next.
 

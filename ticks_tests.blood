@@ -136,6 +136,36 @@ test "a full channel holds the ticks back, and closing it ends them" (seed: u64)
     }
 }
 
+/// Real time, except that it is set back by `by` after the first tick.
+struct Corrected { by: u64, asked: u64 = 0 }
+
+impl kvisl.Clock for Corrected {
+    fn now(mut c: Self) -> u64 {
+        c.asked += 1
+        // Once for the start, and once for the tick.
+        let now = std.sync.wait_clock_ns()
+        if c.asked <= 2 { now } else { now - c.by }
+    }
+}
+
+@tag("vm")
+test "a clock that is set back holds the ticks up for one period at most" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        std.sys.Clock.sleep(std.time.nanos(5000 * MS))
+        let from = std.sync.wait_clock_ns()
+        let source = kvisl.every(10 * MS, Corrected { by: 3000 * MS })
+        let first = source.next()
+        assert first == .Some(tick(from + 10 * MS, 0)) && source.set_back() == 0
+        let second = source.next()
+        assert std.sync.wait_clock_ns() == from + 20 * MS
+        // By the clock as it is now.
+        assert second == .Some(tick(from + 20 * MS - 3000 * MS, 0)) && source.set_back() == 1
+        let third = source.next()
+        assert std.sync.wait_clock_ns() == from + 30 * MS
+        assert third == .Some(tick(from + 30 * MS - 3000 * MS, 0)) && source.set_back() == 1
+    }
+}
+
 /// Takes 50 ticks and gives how many came early or beside the grid.
 fn astray() -> u64 {
     let source = kvisl.take(kvisl.every(MS, Waiting {}), 50)
