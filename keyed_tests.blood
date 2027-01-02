@@ -1,6 +1,7 @@
 namespace kvisl.tests
 
 /// The key is the last digit of the value.
+@derive(std.Json)
 priv struct Digit {}
 
 impl kvisl.Route<kvisl.Stamped<u64>> for Digit {
@@ -8,7 +9,7 @@ impl kvisl.Route<kvisl.Stamped<u64>> for Digit {
 }
 
 /// Counts the items and adds up their values, so that a lost or doubled item shows.
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Tally { sum: u64 = 0 }
 
 impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Tally {
@@ -84,7 +85,7 @@ test "partial results add up, and a window never has more keys open than the bou
         let sums: Vec<kvisl.Keyed<u64>> = []
         let good = true
         while s.next() is .Some(part) {
-            if s.groups.open.len() > max || s.groups.ready.len() >= max { good = false }
+            if s.op.open.len() > max || s.op.ready.len() >= max { good = false }
             let known = false
             for k in mut sums {
                 if k.key == part.key && k.start == part.start {
@@ -237,6 +238,7 @@ test "scan_by equals a scan of each key, and starts afresh only for a key it for
     }
 }
 
+@derive(std.Json)
 priv struct ByValue {}
 
 impl kvisl.Route<kvisl.Stamped<u64>> for ByValue {
@@ -270,7 +272,7 @@ test "tumbling_fold_by with more keys than it looks at one by one" {
     }
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Amount { n: u64 = 0 }
 
 impl kvisl.Fold<kvisl.Stamped<u64>, u64> for Amount {

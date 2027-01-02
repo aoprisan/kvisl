@@ -20,33 +20,35 @@ pub struct Keyed<B> {
     pub cut: bool = false,
 }
 
+@derive(std.Json)
 priv struct Group<F> { key: u64, f: F }
 
-/// What both sources hold.
-priv struct Groups<F, R> {
-    width: u64,
-    max_keys: u64,
-    route: R,
+/// What `tumbling_fold_by` and its live form hold, for `save` and `restore`.
+@derive(std.Json)
+pub struct TumblingFoldBy<F, R> {
+    priv width: u64,
+    priv max_keys: u64,
+    priv route: R,
     /// Never given an item. Each new key gets a clone.
-    blank: F,
-    clock: Watermark = Watermark {},
-    window: u64 = 0,
+    priv blank: F,
+    priv clock: Watermark = Watermark {},
+    priv window: u64 = 0,
     /// The keys of the open window, in the order in which they first came.
-    open: Vec<Group<F>> = [],
+    priv open: Vec<Group<F>> = [],
     /// Where each key stands in `open`, but empty while there are only a `FEW`.
-    places: Map<u64, u64>,
+    priv places: Places,
     /// The keys whose results are to come out next, the last one first.
-    ready: Vec<Group<F>> = [],
-    ready_start: u64 = 0,
-    ready_more: bool = false,
-    ready_cut: bool = false,
-    done: bool = false,
+    priv ready: Vec<Group<F>> = [],
+    priv ready_start: u64 = 0,
+    priv ready_more: bool = false,
+    priv ready_cut: bool = false,
+    priv done: bool = false,
 }
 
 /// Makes the open keys ready. Only called when none are ready.
-priv fn groups_close<F: std.Storable, R>(mut g: Groups<F, R>, more: bool) {
+priv fn groups_close<F: std.Storable, R>(mut g: TumblingFoldBy<F, R>, more: bool) {
     let open = std.mem.take(mut g.open)
-    if !g.places.is_empty() { g.places = Map.new() }
+    if !g.places.map.is_empty() { g.places.map = Map.new() }
     open.reverse()
     g.ready = move open
     g.ready_start = g.window * g.width
@@ -55,7 +57,7 @@ priv fn groups_close<F: std.Storable, R>(mut g: Groups<F, R>, more: bool) {
 }
 
 /// Time has moved on. Only called when no keys are ready.
-priv fn groups_at<F: std.Storable, R>(mut g: Groups<F, R>, now: u64) {
+priv fn groups_at<F: std.Storable, R>(mut g: TumblingFoldBy<F, R>, now: u64) {
     let window = now / g.width
     if window == g.window { return }
     groups_close(mut g, false)
@@ -65,7 +67,7 @@ priv fn groups_at<F: std.Storable, R>(mut g: Groups<F, R>, now: u64) {
 /// Up to this many keys it is faster to look at each than to look one up.
 priv const FEW: u64 = 16
 
-priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable>(mut g: Groups<F, R>, move item: Stamped<T>) {
+priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable>(mut g: TumblingFoldBy<F, R>, move item: Stamped<T>) {
     let now = seen(mut g.clock, item.at)
     groups_at(mut g, now)
     let key = g.route.key(item)
@@ -78,7 +80,7 @@ priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + st
             }
         }
     } else {
-        let at = g.places.get(key) ?? n
+        let at = g.places.map.get(key) ?? n
         if at < n {
             g.open[at].f.add(move item)
             return
@@ -91,13 +93,13 @@ priv fn groups_put<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + st
     g.open.push(Group { key, f: move f })
     let count = g.open.len()
     if count == FEW + 1 {
-        for i in 0..count { g.places.insert(g.open[i].key, i) }
+        for i in 0..count { g.places.map.insert(g.open[i].key, i) }
     } else if count > FEW {
-        g.places.insert(key, count - 1)
+        g.places.map.insert(key, count - 1)
     }
 }
 
-priv fn groups_next<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable, R>(mut g: Groups<F, R>) -> Option<Keyed<B>> {
+priv fn groups_next<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable, R>(mut g: TumblingFoldBy<F, R>) -> Option<Keyed<B>> {
     // Taken out and put back because of compiler finding 3 in CLAUDE.md.
     let ready = std.mem.take(mut g.ready)
     let last = (try ready.pop()).ok()
@@ -108,8 +110,8 @@ priv fn groups_next<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + s
 
 /// Folds each key of each window. Built by `tumbling_fold_by`.
 pub struct TumblingFoldBySource<T, B, F, R, I> {
-    priv source: I,
-    priv groups: Groups<F, R>,
+    pub source: I,
+    pub op: TumblingFoldBy<F, R>,
 }
 
 /// One result of `f` for each key in each window of length `width`. `route` gives the key of an
@@ -125,62 +127,63 @@ pub struct TumblingFoldBySource<T, B, F, R, I> {
 ///
 /// Time is shared by all keys: an item counts as no earlier than the latest one of any key.
 pub fn tumbling_fold_by<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Stamped<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldBySource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
-    TumblingFoldBySource { source: move source, groups: Groups { width, max_keys, route: move route, blank: move f, places: Map.new() } }
+    TumblingFoldBySource { source: move source, op: TumblingFoldBy { width, max_keys, route: move route, blank: move f, places: Places { map: Map.new() } } }
 }
 
 impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Stamped<T>>> std.Iter<Keyed<B>> for TumblingFoldBySource<T, B, F, R, I> {
     fn next(mut s: Self) -> Option<Keyed<B>> {
-        while s.groups.ready.is_empty() && !s.groups.done {
+        while s.op.ready.is_empty() && !s.op.done {
             if move s.source.next() is .Some(item) {
-                groups_put<T, B, F, R>(mut s.groups, move item)
+                groups_put<T, B, F, R>(mut s.op, move item)
             } else {
-                s.groups.done = true
-                groups_close(mut s.groups, false)
+                s.op.done = true
+                groups_close(mut s.op, false)
             }
         }
-        groups_next<T, B, F, R>(mut s.groups)
+        groups_next<T, B, F, R>(mut s.op)
     }
 }
 
 /// How many items came with an earlier time than one before them, and counted as coming at that later time.
-pub fn TumblingFoldBySource.late<T, B, F, R, I>(s: TumblingFoldBySource<T, B, F, R, I>) -> u64 { s.groups.clock.late }
+pub fn TumblingFoldBySource.late<T, B, F, R, I>(s: TumblingFoldBySource<T, B, F, R, I>) -> u64 { s.op.clock.late }
 
 /// `tumbling_fold_by` over a live source. Built by `tumbling_fold_by_live`.
 pub struct TumblingFoldByLiveSource<T, B, F, R, I> {
-    priv source: I,
-    priv groups: Groups<F, R>,
+    pub source: I,
+    pub op: TumblingFoldBy<F, R>,
 }
 
 /// `tumbling_fold_by`, for a live source: the results of a window come out as soon as it is known
 /// to be over.
 pub fn tumbling_fold_by_live<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Live<T>>>(move source: I, width: u64, max_keys: u64, move route: R, move f: F) -> TumblingFoldByLiveSource<T, B, F, R, I> requires width > 0 && max_keys > 0 {
-    TumblingFoldByLiveSource { source: move source, groups: Groups { width, max_keys, route: move route, blank: move f, places: Map.new() } }
+    TumblingFoldByLiveSource { source: move source, op: TumblingFoldBy { width, max_keys, route: move route, blank: move f, places: Places { map: Map.new() } } }
 }
 
 impl<T: std.Storable, B: std.Storable, F: Fold<Stamped<T>, B> + std.Storable + std.Clone, R: Route<Stamped<T>> + std.Storable, I: std.Iter<Live<T>>> std.Iter<Keyed<B>> for TumblingFoldByLiveSource<T, B, F, R, I> {
     fn next(mut s: Self) -> Option<Keyed<B>> {
-        while s.groups.ready.is_empty() && !s.groups.done {
+        while s.op.ready.is_empty() && !s.op.done {
             if move s.source.next() is .Some(live) {
                 match move live {
-                    .Item { item } => { groups_put<T, B, F, R>(mut s.groups, move item) }
+                    .Item { item } => { groups_put<T, B, F, R>(mut s.op, move item) }
                     .Now { at } => {
-                        let now = told(mut s.groups.clock, at)
-                        groups_at(mut s.groups, now)
+                        let now = told(mut s.op.clock, at)
+                        groups_at(mut s.op, now)
                     }
                 }
             } else {
-                s.groups.done = true
-                groups_close(mut s.groups, false)
+                s.op.done = true
+                groups_close(mut s.op, false)
             }
         }
-        groups_next<T, B, F, R>(mut s.groups)
+        groups_next<T, B, F, R>(mut s.op)
     }
 }
 
 /// As for `TumblingFoldBySource`. An item also counts if it is earlier than a time that the source told.
-pub fn TumblingFoldByLiveSource.late<T, B, F, R, I>(s: TumblingFoldByLiveSource<T, B, F, R, I>) -> u64 { s.groups.clock.late }
+pub fn TumblingFoldByLiveSource.late<T, B, F, R, I>(s: TumblingFoldByLiveSource<T, B, F, R, I>) -> u64 { s.op.clock.late }
 
 /// Discards an item whose value equals the last one of the same key. The time does not count.
+@derive(std.Json)
 pub struct ChangesBy<T, R> {
     priv route: R,
     priv keys: Recent,
@@ -235,6 +238,7 @@ impl<T: std.Storable + std.Eq + std.Clone, R: Route<Stamped<T>>, I: std.Iter<Sta
 }
 
 /// A `Scan` for each key, each with a `Step` of its own.
+@derive(std.Json)
 pub struct ScanBy<F, R> {
     priv route: R,
     /// Never given an item. Each new key gets a clone.

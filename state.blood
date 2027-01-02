@@ -1,0 +1,230 @@
+/// What an operator holds, as text and back: `save` and `restore`. For a program that has to go on after a
+/// restart where it was. See docs/adr/0037-starting-again.md.
+namespace kvisl
+
+/// An operator whose state can be saved. All those with an `op` have it.
+pub trait State {
+    /// Whether `s`, which was read from a text, can take the place of `now`: it has the same settings, and what
+    /// it holds fits together. It also builds what is not in the text. You do not call this: `restore` does.
+    fn take_over(mut s: Self, now: Self) -> bool
+}
+
+/// The text was not written by `save` for an operator of this kind with the same settings, or the input had
+/// already ended when it was.
+@derive(Copy, Eq, Show)
+pub struct Unfit {}
+
+/// What `op` holds, as JSON. What the caller brought, such as a `Fold`, a `Step`, a `Route` or the items, needs
+/// `@derive(std.Json)`.
+///
+/// Save between two calls of `next`, and write down with it how many items were pulled from the input: the two
+/// only mean something together. Each operator of a chain has a state of its own, so save all of them at the same moment. What is
+/// still in a channel is in none of them.
+///
+/// Save while the input goes on. At its end, the open windows come out and are gone from the state.
+pub fn save<S: State + std.Json>(op: S) -> str { std.json.encode(op) }
+
+/// Puts back what `save` wrote, into an operator that was built with the same settings. Then give it the
+/// items after the last one that was pulled before, and it goes on as if nothing had happened.
+///
+/// A text that does not fit is refused and changes nothing. So a file that was cut off or changed cannot make
+/// an operator trap or hang, but one that was changed with care can still hold wrong values.
+pub fn restore<S: State + std.Json + std.Storable>(mut op: S, text: str) fails { Unfit } {
+    let read: S = std.json.decode<S>(text) catch { _ => fail Unfit {} }
+    if !read.take_over(op) { fail Unfit {} }
+    op = move read
+}
+
+/// Where each key stands in a list. The text leaves it out, as the list says it too.
+priv struct Places { map: Map<u64, u64> }
+
+impl std.Json for Places {
+    fn to_json(_x: Self, mut out: [u8], mut at: u64) { true.to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        let _: bool = std.Json.from_json(bytes, mut at)?
+        Places { map: Map.new() }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let _: bool = std.Json.from_json_at(bytes, mut at, depth)?
+        Places { map: Map.new() }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        let _: bool = std.Json.absent()?
+        Places { map: Map.new() }
+    }
+}
+
+priv fn in_order<T>(xs: [Stamped<T>]) -> bool {
+    for i in 1..std.num.max(xs.len(), 1) { if xs[i - 1].at > xs[i].at { return false } }
+    true
+}
+
+// By time.
+
+impl State for SkipAhead { fn take_over(mut s: Self, now: Self) -> bool { s.most == now.most } }
+
+impl State for Throttle {
+    fn take_over(mut s: Self, now: Self) -> bool { s.every == now.every && (s.kept ?? 0) <= s.clock.high }
+}
+
+impl State for Limit {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        for at in s.kept { if at > s.clock.high { return false } }
+        let full = s.kept.len() == s.count
+        s.count == now.count && s.per == now.per && s.kept.len() <= s.count && (s.next == 0 || (full && s.next < s.count))
+    }
+}
+
+impl<T: std.Storable> State for Debounce<T> {
+    fn take_over(mut s: Self, now: Self) -> bool { s.quiet == now.quiet && s.since <= s.clock.high }
+}
+
+impl<T: std.Storable> State for Sample<T> {
+    fn take_over(mut s: Self, now: Self) -> bool { s.every == now.every && s.period <= s.clock.high / now.every }
+}
+
+impl<T: std.Storable> State for Tumbling<T> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        s.width == now.width && s.max == now.max && s.window <= s.clock.high / now.width && s.held.len() <= s.max
+    }
+}
+
+impl<T: std.Storable> State for BatchWithin<T> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        s.size == now.size && s.wait == now.wait && s.first <= s.clock.high && s.held.len() < s.size
+    }
+}
+
+impl<F: std.Storable> State for TumblingFold<F> {
+    fn take_over(mut s: Self, now: Self) -> bool { s.width == now.width && s.window <= s.clock.high / now.width && !s.cut }
+}
+
+impl<T: std.Storable> State for Sessions<T> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        s.gap == now.gap && s.max == now.max && s.since <= s.clock.high && s.held.len() <= s.max
+    }
+}
+
+impl State for Quiet {
+    fn take_over(mut s: Self, now: Self) -> bool { s.limit == now.limit && (s.last ?? 0) <= s.clock.high }
+}
+
+impl<T: std.Storable> State for Reorder<T> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        if s.wait != now.wait || s.max != now.max || s.done || s.latest != s.clock.high { return false }
+        if s.early.len() > s.max || s.held.len() > s.max - s.early.len() { return false }
+        // The newest of `early` is its first.
+        for i in 1..std.num.max(s.early.len(), 1) { if s.early[i - 1].at < s.early[i].at { return false } }
+        if !in_order(s.held) { return false }
+        if !s.early.is_empty() && !s.held.is_empty() && s.early[0].at > s.held[0].at { return false }
+        let newest = if !s.held.is_empty() { s.held[s.held.len() - 1].at } else if !s.early.is_empty() { s.early[0].at } else { 0 }
+        newest <= s.latest
+    }
+}
+
+impl<F: std.Storable> State for HoppingFold<F> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        if s.width != now.width || s.every != now.every || s.done || s.now != s.clock.high { return false }
+        for i in 0..s.open.len() {
+            if s.open[i].start > s.now || s.open[i].start % now.every != 0 { return false }
+            if i > 0 && s.open[i - 1].start >= s.open[i].start { return false }
+        }
+        true
+    }
+}
+
+impl<T: std.Storable> State for Resample<T> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        s.every == now.every && !s.done && s.now == s.clock.high && (s.due ?? 0) % now.every == 0
+    }
+}
+
+// By key.
+
+/// Whether the links go through every seat once, and no key has two. Finds the places again.
+priv fn recent_take_over(mut r: Recent, now: Recent) -> bool {
+    let n = r.seats.len()
+    if r.max != now.max || n > r.max { return false }
+    let before = NOWHERE
+    let at = r.first
+    let count: u64 = 0
+    while at != NOWHERE {
+        if at >= n || count == n || r.seats[at].before != before { return false }
+        let key = r.seats[at].key
+        if r.places.map.contains(key) { return false }
+        r.places.map.insert(key, at)
+        before = at
+        at = r.seats[at].after
+        count += 1
+    }
+    count == n && r.last == before
+}
+
+impl<F: std.Storable, R: std.Storable> State for TumblingFoldBy<F, R> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        if s.width != now.width || s.max_keys != now.max_keys || s.done { return false }
+        if s.window > s.clock.high / now.width || s.open.len() > s.max_keys { return false }
+        let found: Map<u64, u64> = Map.new()
+        for i in 0..s.open.len() {
+            if found.contains(s.open[i].key) { return false }
+            found.insert(s.open[i].key, i)
+        }
+        // With a few keys it is empty.
+        if s.open.len() > FEW { s.places.map = move found }
+        true
+    }
+}
+
+impl<R: std.Storable> State for QuietBy<R> {
+    fn take_over(mut s: Self, now: Self) -> bool {
+        if s.limit != now.limit || s.now != s.clock.high || !recent_take_over(mut s.keys, now.keys) { return false }
+        let n = s.keys.seats.len()
+        for at in s.since { if at > s.now { return false } }
+        s.since.len() == n && (s.untold == NOWHERE || s.untold < n)
+    }
+}
+
+impl<T: std.Storable, R: std.Storable> State for ChangesBy<T, R> {
+    fn take_over(mut s: Self, now: Self) -> bool { recent_take_over(mut s.keys, now.keys) && s.last.len() == s.keys.seats.len() }
+}
+
+impl<F: std.Storable, R: std.Storable> State for ScanBy<F, R> {
+    fn take_over(mut s: Self, now: Self) -> bool { recent_take_over(mut s.keys, now.keys) && s.steps.len() == s.keys.seats.len() }
+}
+
+// By the items alone.
+
+impl<T: std.Storable> State for Batch<T> {
+    fn take_over(mut s: Self, now: Self) -> bool { s.size == now.size && s.held.len() < s.size }
+}
+
+impl<T: std.Storable> State for Dedup<T> { fn take_over(mut _s: Self, _now: Self) -> bool { true } }
+
+impl<T: std.Storable> State for Distinct<T> {
+    fn take_over(mut s: Self, now: Self) -> bool { s.n == now.n && s.kept.len() <= s.n }
+}
+
+impl<F: std.Storable> State for Scan<F> { fn take_over(mut _s: Self, _now: Self) -> bool { true } }
+
+impl<F: std.Storable> State for Filter<F> { fn take_over(mut _s: Self, _now: Self) -> bool { true } }
+
+impl<F: std.Storable> State for SkipWhile<F> { fn take_over(mut _s: Self, _now: Self) -> bool { true } }
+
+/// One that has ended stays so.
+impl<F: std.Storable> State for TakeWhile<F> { fn take_over(mut _s: Self, _now: Self) -> bool { true } }
+
+impl<T: std.Storable> State for DefaultIfEmpty<T> { fn take_over(mut _s: Self, _now: Self) -> bool { true } }
+
+impl State for Take { fn take_over(mut s: Self, now: Self) -> bool { s.left <= now.left } }
+
+impl State for Skip { fn take_over(mut s: Self, now: Self) -> bool { s.left <= now.left } }
+
+impl<T: std.Storable> State for Pairwise<T> { fn take_over(mut _s: Self, _now: Self) -> bool { true } }
+
+impl<T: std.Storable> State for Window<T> {
+    fn take_over(mut s: Self, now: Self) -> bool { s.size == now.size && s.held.len() <= s.size }
+}
+
+impl<T: std.Storable> State for SkipLast<T> {
+    fn take_over(mut s: Self, now: Self) -> bool { s.n == now.n && s.held.len() <= s.n }
+}

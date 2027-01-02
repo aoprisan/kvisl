@@ -27,7 +27,7 @@ test "keys are remembered in the order they were last seen, like in a plain list
             at = r.last
             while at < r.seats.len() && back.len() <= max { back.push(r.seats[at].key); at = r.seats[at].before }
             back.reverse()
-            good = good && forward == want && back == want && r.places.len() == want.len()
+            good = good && forward == want && back == want && r.places.map.len() == want.len()
         }
         good
     }
