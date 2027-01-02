@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may break something; it says so here.
 
-## 0.3.0 (not released)
+## 0.3.0 (2027-01-02)
 
 For Blood 0.0.30.
 
