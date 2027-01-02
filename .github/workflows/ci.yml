@@ -45,6 +45,11 @@ jobs:
         run: blood run ${{ matrix.flags }} kvisl_examples.seismograph.main -- demo | tail -n 3
         shell: bash
 
+      # Everything at once for a short while: fails if an item is lost, or something waits for ever.
+      - name: Soak
+        if: matrix.build == 'release'
+        run: tools/soak.py 30
+
       # Needs no compiler: compares the docs with the test files.
       - name: Docs
         run: python3 docs/build.py --check

@@ -12,7 +12,7 @@ Status: accepted. Blood 0.0.22. Extends ADR 4 and ADR 13.
 
 `hopping_fold(source, width, every, f)` starts a window at every multiple of `every`. The cost is `width / every` folds for each item, so a long window with a small hop is slow.
 
-The windows still open at the end come out too, as in `tumbling_fold`. They are short, and nothing marks them.
+The windows still open at the end come out too, as in `tumbling_fold`. They are short. `cut` says so since ADR 36.
 
 ## Silence
 

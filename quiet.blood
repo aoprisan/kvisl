@@ -38,7 +38,7 @@ pub fn Quiet.offer<T: std.Storable>(mut q: Quiet, move item: Stamped<T>) -> Opti
 /// Says that it is now `now`, with no new item. Gives a quiet time with no end, once, when it has
 /// become long enough. The item that ends it then gives it again, with its end.
 pub fn Quiet.advance(mut q: Quiet, now: u64) -> Option<QuietTime> {
-    let now = seen(mut q.clock, now)
+    let now = told(mut q.clock, now)
     let .Some(since) = q.last else { return .None }
     if q.told || now - since < q.limit { return .None }
     q.told = true
@@ -47,6 +47,10 @@ pub fn Quiet.advance(mut q: Quiet, now: u64) -> Option<QuietTime> {
 
 /// Always `.None`: the end of the input does not say how long it has been quiet.
 pub fn Quiet.finish(mut _q: Quiet) -> Option<QuietTime> { .None }
+
+/// How many items came with an earlier time than one before them, or than a time given to `advance`.
+/// They counted as coming at that later time.
+pub fn Quiet.late(q: Quiet) -> u64 { q.clock.late }
 
 /// `Quiet` over a source. Built by `quiet`.
 pub struct QuietSource<T, I> {
@@ -108,8 +112,6 @@ pub struct KeyedQuietTime {
     pub until: Option<u64>,
 }
 
-priv struct Watched { since: u64, told: bool }
-
 /// What both sources hold.
 priv struct Watch<R> {
     limit: u64,
@@ -117,8 +119,11 @@ priv struct Watch<R> {
     clock: Watermark = Watermark {},
     now: u64 = 0,
     keys: Recent,
-    /// What is known about each key.
-    watched: Vec<Watched> = [],
+    /// When each key was last seen, under its place in `keys`.
+    since: Vec<u64> = [],
+    /// The place of the first key in `keys` whose quiet time has not been reported. All before it have been,
+    /// as they have been silent for longer.
+    untold: u64 = NOWHERE,
     /// The quiet time that the last item ended, until it comes out.
     ended: Option<KeyedQuietTime> = .None,
     forgotten: u64 = 0,
@@ -127,36 +132,39 @@ priv struct Watch<R> {
 priv fn watch_put<T: std.Storable, R: Route<Stamped<T>>>(mut w: Watch<R>, move item: Stamped<T>) {
     w.now = seen(mut w.clock, item.at)
     let key = w.route.key(item)
-    let fresh = Watched { since: w.now, told: false }
-    match recent_see(mut w.keys, key) {
+    // The key goes to the end. If it is the first not reported, the one after it is now.
+    let next = if w.untold == NOWHERE { NOWHERE } else { w.keys.seats[w.untold].after }
+    let place = match recent_see(mut w.keys, key) {
         .Known { at } => {
-            let since = w.watched[at].since
+            let since = w.since[at]
             if w.now - since >= w.limit { w.ended = .Some(KeyedQuietTime { key, since, until: .Some(w.now) }) }
-            w.watched[at] = fresh
+            w.since[at] = w.now
+            at
         }
-        .Added { .. } => { w.watched.push(fresh) }
+        .Added { at } => {
+            w.since.push(w.now)
+            at
+        }
         .Instead { at } => {
-            w.watched[at] = fresh
+            w.since[at] = w.now
             w.forgotten += 1
+            at
         }
     }
+    if w.untold == place { w.untold = next }
+    if w.untold == NOWHERE { w.untold = place }
 }
 
 /// The next thing to report about what has been seen so far.
 priv fn watch_next<R>(mut w: Watch<R>) -> Option<KeyedQuietTime> {
     if w.ended.is_some() { return std.mem.take(mut w.ended) }
-    let at = w.keys.first
-    while at != NOWHERE {
-        let since = w.watched[at].since
-        // The keys after this one were seen later.
-        if w.now - since < w.limit { return .None }
-        if !w.watched[at].told {
-            w.watched[at].told = true
-            return .Some(KeyedQuietTime { key: w.keys.seats[at].key, since, until: .None })
-        }
-        at = w.keys.seats[at].after
-    }
-    .None
+    let at = w.untold
+    if at == NOWHERE { return .None }
+    let since = w.since[at]
+    // The keys after this one were seen later.
+    if w.now - since < w.limit { return .None }
+    w.untold = w.keys.seats[at].after
+    .Some(KeyedQuietTime { key: w.keys.seats[at].key, since, until: .None })
 }
 
 /// Finds the quiet times of each key. Built by `quiet_by`.
@@ -198,6 +206,9 @@ impl<T: std.Storable, R: Route<Stamped<T>>, I: std.Iter<Stamped<T>>> std.Iter<Ke
     }
 }
 
+/// How many items came with an earlier time than one before them, and counted as coming at that later time.
+pub fn QuietBySource.late<T, R, I>(s: QuietBySource<T, R, I>) -> u64 { s.watch.clock.late }
+
 /// `quiet_by` over a live source. Built by `quiet_by_live`.
 pub struct QuietByLiveSource<T, R, I> {
     priv source: I,
@@ -219,9 +230,12 @@ impl<T: std.Storable, R: Route<Stamped<T>>, I: std.Iter<Live<T>>> std.Iter<Keyed
             let .Some(live) = move s.source.next() else { return .None }
             match move live {
                 .Item { item } => { watch_put<T, R>(mut s.watch, move item) }
-                .Now { at } => { s.watch.now = seen(mut s.watch.clock, at) }
+                .Now { at } => { s.watch.now = told(mut s.watch.clock, at) }
             }
             continue()
         }
     }
 }
+
+/// As for `QuietBySource`. An item also counts if it is earlier than a time that the source told.
+pub fn QuietByLiveSource.late<T, R, I>(s: QuietByLiveSource<T, R, I>) -> u64 { s.watch.clock.late }

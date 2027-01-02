@@ -9,8 +9,8 @@ priv struct Grid<T> {
     every: u64,
     clock: Watermark = Watermark {},
     now: u64 = 0,
-    /// The number of the next grid time.
-    next: u64 = 0,
+    /// The next grid time. `.None` if it would be past the largest time.
+    due: Option<u64> = .None,
     /// The newest value for the grid times before `now`.
     value: Option<T> = .None,
     /// The value that came at `now`, until those grid times have come out.
@@ -23,8 +23,8 @@ priv fn grid_put<T: std.Storable>(mut g: Grid<T>, move item: Stamped<T>) {
     g.now = seen(mut g.clock, item.at)
     if g.value.is_none() {
         // The grid starts at the first time that is not before the first item.
-        g.next = g.now / g.every
-        if g.now % g.every > 0 { g.next += 1 }
+        let past = g.now % g.every
+        g.due = if past == 0 { .Some(g.now) } else { after(g.now - past, g.every) }
         g.value = .Some(move item.value)
     } else {
         g.coming = .Some(move item.value)
@@ -33,10 +33,11 @@ priv fn grid_put<T: std.Storable>(mut g: Grid<T>, move item: Stamped<T>) {
 
 priv fn grid_next<T: std.Storable + std.Clone>(mut g: Grid<T>) -> Option<Stamped<T>> {
     if g.value.is_none() { return .None }
-    let at = g.next * g.every
+    // If there is none left, no time is past it.
+    let at = g.due ?? g.now
     // An item at the grid time itself still counts, so wait until time has passed it.
-    if at < g.now || (g.done && at == g.now && g.coming.is_none()) {
-        g.next += 1
+    if g.due.is_some() && (at < g.now || (g.done && at == g.now && g.coming.is_none())) {
+        g.due = after(at, g.every)
         // Taken out and put back because of compiler finding 3 in CLAUDE.md.
         let value = std.mem.take(mut g.value)
         let out = value.clone()
@@ -61,6 +62,9 @@ pub struct ResampleSource<T, I> {
 /// that has stopped looks steady here until its next item: use `quiet` to find that out. If
 /// several items came, only the newest counts and the others are discarded.
 ///
+/// One item with a time far in the future gives a value for every grid time up to then. If the times come
+/// from somebody else, put `skip_ahead` first.
+///
 /// It holds at most two values. After a long pause, the many values in between are made one at a
 /// time, when they are asked for.
 pub fn resample<T: std.Storable + std.Clone, I: std.Iter<Stamped<T>>>(move source: I, every: u64) -> ResampleSource<T, I> requires every > 0 {
@@ -77,6 +81,9 @@ impl<T: std.Storable + std.Clone, I: std.Iter<Stamped<T>>> std.Iter<Stamped<T>> 
         }
     }
 }
+
+/// How many items came with an earlier time than one before them, and counted as coming at that later time.
+pub fn ResampleSource.late<T, I>(s: ResampleSource<T, I>) -> u64 { s.grid.clock.late }
 
 /// `resample` over a live source. Built by `resample_live`.
 pub struct ResampleLiveSource<T, I> {
@@ -99,7 +106,7 @@ impl<T: std.Storable + std.Clone, I: std.Iter<Live<T>>> std.Iter<Stamped<T>> for
             if move s.source.next() is .Some(live) {
                 match move live {
                     .Item { item } => { grid_put(mut s.grid, move item) }
-                    .Now { at } => { s.grid.now = seen(mut s.grid.clock, at) }
+                    .Now { at } => { s.grid.now = told(mut s.grid.clock, at) }
                 }
             } else {
                 s.grid.done = true
@@ -108,3 +115,6 @@ impl<T: std.Storable + std.Clone, I: std.Iter<Live<T>>> std.Iter<Stamped<T>> for
         }
     }
 }
+
+/// As for `ResampleSource`. An item also counts if it is earlier than a time that the source told.
+pub fn ResampleLiveSource.late<T, I>(s: ResampleLiveSource<T, I>) -> u64 { s.grid.clock.late }

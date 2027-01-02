@@ -201,7 +201,7 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Live<T>> for ReorderLiveSou
                 .Some(live) => match move live {
                     .Item { item } => { late_put(mut r.late, move item) }
                     .Now { at } => {
-                        r.late.latest = seen(mut r.late.clock, at)
+                        r.late.latest = told(mut r.late.clock, at)
                         r.tell = true
                     }
                 }
@@ -210,3 +210,6 @@ impl<T: std.Storable, I: std.Iter<Live<T>>> std.Iter<Live<T>> for ReorderLiveSou
         }
     }
 }
+
+/// As for `ReorderSource`.
+pub fn ReorderLiveSource.too_late<T, I>(r: ReorderLiveSource<T, I>) -> u64 { r.late.missed }

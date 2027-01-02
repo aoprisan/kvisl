@@ -1,0 +1,86 @@
+/// A guard against times that cannot be right: `SkipAhead`, `skip_ahead` and `skip_ahead_live`.
+///
+/// The time operators believe the time of each item. One that is far in the future, from a broken clock or from
+/// somebody who means harm, moves their time there for good. See docs/adr/0034-skip-ahead.md.
+namespace kvisl
+
+/// Discards an item that is more than `most` ahead of the clock.
+pub struct SkipAhead {
+    priv most: u64,
+    priv discarded: u64 = 0,
+}
+
+pub fn SkipAhead.new(most: u64) -> SkipAhead { SkipAhead { most } }
+
+/// Gives the item back, unless its time is after `now + most`.
+pub fn SkipAhead.offer<T: std.Storable>(mut s: SkipAhead, move item: Stamped<T>, now: u64) -> Option<Stamped<T>> {
+    if item.at > now && item.at - now > s.most {
+        s.discarded += 1
+        return .None
+    }
+    .Some(move item)
+}
+
+/// Always `.None`: `SkipAhead` holds nothing back.
+pub fn SkipAhead.finish<T: std.Storable>(mut _s: SkipAhead) -> Option<Stamped<T>> { .None }
+
+/// How many items it has discarded so far.
+pub fn SkipAhead.discarded(s: SkipAhead) -> u64 { s.discarded }
+
+/// `SkipAhead` over a source. Built by `skip_ahead`.
+pub struct SkipAheadSource<I, C> {
+    pub op: SkipAhead,
+    pub source: I,
+    priv clock: C,
+}
+
+/// `source` without the items whose time is more than `most` ahead of `clock`. They are discarded, and
+/// `op.discarded()` counts them. Put it before the first time operator if the times come from somebody else:
+/// one item far in the future would otherwise make all that follow count as late.
+///
+/// `clock` is asked once for each item and must go by the same time as the items. `most` is for clocks that
+/// differ a little, and may be 0. An item that is too old passes: it does no harm, and `late` counts it.
+///
+/// This is for items that come as they happen. Over a recording, give it a clock that says when the recording
+/// ended.
+pub fn skip_ahead<T: std.Storable, I: std.Iter<Stamped<T>>, C: Clock + std.Storable>(move source: I, most: u64, move clock: C) -> SkipAheadSource<I, C> {
+    SkipAheadSource { op: SkipAhead.new(most), source: move source, clock: move clock }
+}
+
+impl<T: std.Storable, I: std.Iter<Stamped<T>>, C: Clock + std.Storable> std.Iter<Stamped<T>> for SkipAheadSource<I, C> {
+    fn next(mut s: Self) -> Option<Stamped<T>> {
+        while move s.source.next() is .Some(item) {
+            let now = s.clock.now()
+            if move s.op.offer(move item, now) is .Some(out) { return .Some(move out) }
+        }
+        .None
+    }
+}
+
+/// `SkipAhead` over a live source. Built by `skip_ahead_live`.
+pub struct SkipAheadLiveSource<I, C> {
+    pub op: SkipAhead,
+    pub source: I,
+    priv clock: C,
+}
+
+/// `skip_ahead`, for a live source. It passes the time on as it is, so that a `_live` operator can follow:
+/// `from_channel_live`, then this, then for example `reorder_live` and `tumbling_live`.
+pub fn skip_ahead_live<T: std.Storable, I: std.Iter<Live<T>>, C: Clock + std.Storable>(move source: I, most: u64, move clock: C) -> SkipAheadLiveSource<I, C> {
+    SkipAheadLiveSource { op: SkipAhead.new(most), source: move source, clock: move clock }
+}
+
+impl<T: std.Storable, I: std.Iter<Live<T>>, C: Clock + std.Storable> std.Iter<Live<T>> for SkipAheadLiveSource<I, C> {
+    fn next(mut s: Self) -> Option<Live<T>> {
+        while move s.source.next() is .Some(live) {
+            match move live {
+                .Now { at } => { return .Some(.Now { at }) }
+                .Item { item } => {
+                    let now = s.clock.now()
+                    if move s.op.offer(move item, now) is .Some(out) { return .Some(.Item { item: move out }) }
+                }
+            }
+        }
+        .None
+    }
+}

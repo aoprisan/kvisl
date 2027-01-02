@@ -156,7 +156,7 @@ test "many sensors in one stream" {
     assert counts == [
         kvisl.Keyed { key: 1, start: 0, value: 2, more: false },
         kvisl.Keyed { key: 2, start: 0, value: 1, more: false },
-        kvisl.Keyed { key: 2, start: 60, value: 1, more: false },
+        kvisl.Keyed { key: 2, start: 60, value: 1, more: false, cut: true },
     ]
 }
 

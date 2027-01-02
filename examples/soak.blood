@@ -1,0 +1,199 @@
+/// The library at work for as long as you like, to find what a short test cannot: memory that grows, a thread that
+/// stops, an item that goes missing once in a million.
+///
+///     tools/soak.py 60      for 60 seconds, and watches the memory too
+///
+/// producers ─▶ raw ─▶ send_each ─┬▶ skip_ahead_live ▶ reorder_live ▶ tumbling_fold_by_live ─▶ counted
+///                                └▶ skip_ahead_live ▶ quiet_by_live ─▶ silences
+///
+/// These run from the start to the end. Next to them `parallel`, `send_latest` and `every` start and stop all the time.
+namespace kvisl_examples.soak
+
+const MS: u64 = 1_000_000
+const WINDOW: u64 = 100 * MS
+/// How late an item may be, and how long `reorder_live` waits.
+const LATE: u64 = 2 * MS
+/// Each key speaks for a while and then never again, so that there are always new ones to remember.
+const KEYS: u64 = 500
+const PRODUCERS: u64 = 3
+
+@derive(Copy, Eq, Show)
+struct Reading { key: u64 }
+
+struct Real {}
+impl kvisl.Clock for Real { fn now(mut _c: Self) -> u64 { std.sync.wait_clock_ns() } }
+
+/// A little late, so that items on their way through the channels do not count as late.
+struct Behind {}
+impl kvisl.Clock for Behind { fn now(mut _c: Self) -> u64 { std.sync.wait_clock_ns() - 20 * MS } }
+
+struct ByKey {}
+impl kvisl.Route<kvisl.Stamped<Reading>> for ByKey { fn key(mut _f: Self, r: kvisl.Stamped<Reading>) -> u64 { r.value.key } }
+
+@derive(Copy)
+struct Count { n: u64 = 0 }
+impl kvisl.Fold<kvisl.Stamped<Reading>, u64> for Count {
+    fn add(mut f: Self, move _r: kvisl.Stamped<Reading>) { f.n += 1 }
+    fn finish(mut f: Self) -> u64 { std.mem.replace(mut f.n, 0) }
+}
+
+/// Readings until `until`: most on time, some late, and one in a thousand with a time that cannot be.
+struct Sensor { until: u64, seed: u64, sent: u64 = 0, wild: u64 = 0 }
+impl std.Iter<kvisl.Stamped<Reading>> for Sensor {
+    fn next(mut s: Self) -> Option<kvisl.Stamped<Reading>> {
+        let now = std.sync.wait_clock_ns()
+        if now >= s.until { return .None }
+        // Small numbers that look random: a linear congruence.
+        s.seed = (s.seed * 1103515245 + 12345) % 2147483648
+        let dice = s.seed / 65536
+        s.sent += 1
+        let value = Reading { key: now / (1000 * MS) * KEYS + dice % KEYS }
+        if s.sent % 1000 == 0 {
+            s.wild += 1
+            return .Some(kvisl.Stamped { at: std.u64.MAX - dice, value })
+        }
+        .Some(kvisl.Stamped { at: if dice % 8 == 0 { now - dice * 50 } else { now }, value })
+    }
+}
+
+/// How many readings with a possible time were sent.
+fn produce(raw: std.sync.Channel<kvisl.Stamped<Reading>>, until: u64, seed: u64) -> u64 {
+    let sensor = Sensor { until, seed }
+    let sent = kvisl.send_all(mut sensor, raw.sink())
+    match sent { .All { .. } => sensor.sent - sensor.wild, .Stopped { .. } => 0 }
+}
+
+fn split(raw: std.sync.Channel<kvisl.Stamped<Reading>>, a: std.sync.Channel<kvisl.Stamped<Reading>>, b: std.sync.Channel<kvisl.Stamped<Reading>>) {
+    let sinks = Vec.new_linear<std.sync.Sink<kvisl.Stamped<Reading>>>()
+    sinks.push_linear(a.sink())
+    sinks.push_linear(b.sink())
+    let source = kvisl.from_channel(raw)
+    let _ = kvisl.send_each(mut source, move sinks)
+}
+
+@derive(Copy, Eq, Show)
+struct Counted { items: u64, windows: u64, cut: u64 }
+
+fn count(readings: std.sync.Channel<kvisl.Stamped<Reading>>) -> Counted {
+    let sane = kvisl.skip_ahead_live(kvisl.from_channel_live(readings, 5 * MS, Behind {}), 0, Real {})
+    let ordered = kvisl.reorder_live(move sane, LATE, 100_000)
+    let results: kvisl.TumblingFoldByLiveSource<Reading, u64, Count, ByKey, kvisl.ReorderLiveSource<Reading, kvisl.SkipAheadLiveSource<kvisl.ChannelLiveSource<Reading, Behind>, Real>>> =
+        kvisl.tumbling_fold_by_live(move ordered, WINDOW, 3 * KEYS, ByKey {}, Count {})
+    let c = Counted { items: 0, windows: 0, cut: 0 }
+    let last = std.u64.MAX
+    while results.next() is .Some(r) {
+        c.items += r.value
+        if r.start != last { c.windows += 1 }
+        last = r.start
+        if r.cut { c.cut += 1 }
+    }
+    c
+}
+
+fn silences(readings: std.sync.Channel<kvisl.Stamped<Reading>>) -> u64 {
+    let sane = kvisl.skip_ahead_live(kvisl.from_channel_live(readings, 5 * MS, Behind {}), 0, Real {})
+    let quiet = kvisl.quiet_by_live(move sane, 500 * MS, 10 * KEYS, ByKey {})
+    let n: u64 = 0
+    while quiet.next() is .Some(q) { if q.until.is_none() { n += 1 } }
+    n
+}
+
+fn work(p: kvisl.Parallel<u64, u64>) { let _ = p.work({ (move x: u64) -> u64 => x * 2 }) }
+
+/// Work on several threads: every result, in order. The second time the consumer leaves in the middle.
+fn round_of_parallel(leave: bool) -> bool needs { std.tasks.Tasks } {
+    let p = kvisl.parallel<u64, u64>(8)
+    let good = true
+    scope {
+        let feeder = fork { let source = std.iter.range(0, 2000); let _ = p.feed(mut source) }
+        let a = fork { work(p) }
+        let b = fork { work(p) }
+        let results = p.results()
+        let n: u64 = 0
+        while results.next() is .Some(x) {
+            if x != n * 2 { good = false }
+            n += 1
+            if leave && n == 700 { break }
+        }
+        if n != (if leave { 700 } else { 2000 }) { good = false }
+        if leave { p.stop() }
+        std.tasks.Task.join_ok(move feeder)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+    }
+    kvisl.Parallel.release(move p)
+    good
+}
+
+/// A producer that never waits: what was not discarded arrives, and the newest always does.
+fn round_of_latest() -> bool needs { std.tasks.Tasks } {
+    let ch: std.sync.Channel<u64> = kvisl.channel(4)
+    let good = scope {
+        let producer = fork { let source = std.iter.range(0, 2000); kvisl.send_latest(mut source, ch) }
+        let items = kvisl.from_channel(ch)
+        let n: u64 = 0
+        let last: u64 = 0
+        while items.next() is .Some(x) { n += 1; last = x }
+        let sent = std.tasks.Task.join_ok(move producer)
+        sent.count == 2000 && n == sent.count - sent.discarded && last == 1999
+    }
+    std.sync.Channel.release(move ch)
+    good
+}
+
+fn round_of_ticks() -> bool {
+    let ticks = kvisl.take(kvisl.every(MS, Real {}), 5)
+    let n: u64 = 0
+    while ticks.next() is .Some(t) { if std.sync.wait_clock_ns() >= t.at { n += 1 } }
+    n == 5
+}
+
+/// The number of rounds, or `.None` after one that went wrong.
+fn rounds(until: u64) -> Option<u64> needs { std.tasks.Tasks } {
+    let n: u64 = 0
+    while std.sync.wait_clock_ns() < until {
+        if !round_of_parallel(n % 2 == 1) || !round_of_latest() || !round_of_ticks() { return .None }
+        n += 1
+    }
+    .Some(n)
+}
+
+/// Runs everything for that long and says whether all adds up.
+fn soak(seconds: u64) -> (str, bool) needs { std.tasks.Tasks } {
+    let until = std.sync.wait_clock_ns() + seconds * 1000 * MS
+    let raw: std.sync.Channel<kvisl.Stamped<Reading>> = kvisl.channel(256)
+    let a: std.sync.Channel<kvisl.Stamped<Reading>> = kvisl.channel(256)
+    let b: std.sync.Channel<kvisl.Stamped<Reading>> = kvisl.channel(256)
+    let out = scope {
+        // Keeps the channel open until all producers are done.
+        let guard = raw.sink()
+        let one = fork { produce(raw, until, 1) }
+        let two = fork { produce(raw, until, 2) }
+        let three = fork { produce(raw, until, 3) }
+        let splitter = fork { split(raw, a, b) }
+        let counter = fork { count(a) }
+        let listener = fork { silences(b) }
+        let went = rounds(until)
+        let sent = std.tasks.Task.join_ok(move one) + std.tasks.Task.join_ok(move two) + std.tasks.Task.join_ok(move three)
+        std.sync.Sink.release(move guard)
+        std.tasks.Task.join_ok(move splitter)
+        let c = std.tasks.Task.join_ok(move counter)
+        let quiet = std.tasks.Task.join_ok(move listener)
+        // At least half of the windows, as a busy machine may leave some empty.
+        let good = went.is_some() && sent == c.items && c.cut > 0 && c.windows * WINDOW * 2 >= seconds * 1000 * MS && (seconds < 5 || quiet > 0)
+        ("sent $sent, counted ${c.items}, in ${c.windows} windows; $quiet silences; ${went ?? 0} rounds", good)
+    }
+    std.sync.Channel.release(move raw)
+    std.sync.Channel.release(move a)
+    std.sync.Channel.release(move b)
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let seconds = if args.len() == 1 { (try std.num.parse_u64(args[0])).ok() ?? 0 } else { 0 }
+    if seconds == 0 { std.sys.Stdio.eprintln("usage: soak SECONDS"); return 2 }
+    let (text, good) = provide { std.tasks.PoolTasks } { soak(seconds) }
+    if (try std.sys.Stdio.write_out(if good { "ok: $text\n" } else { "WRONG: $text\n" })).is_err() { return 1 }
+    if good { 0 } else { 1 }
+}

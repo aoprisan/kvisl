@@ -1,0 +1,218 @@
+/// Input that is wrong, ends too soon, or comes with more keys or items than usual.
+namespace kvisl.tests
+
+priv const TOP: u64 = std.u64.MAX
+
+/// Stands still.
+priv struct At { now: u64 }
+impl kvisl.Clock for At { fn now(mut c: Self) -> u64 { c.now } }
+
+test "skip_ahead keeps what is at most so far ahead, and counts the rest" {
+    let s = kvisl.skip_ahead(ListSource.new(stamps([(3, 1), (105, 2), (106, 3), (TOP, 4), (100, 5)])), 5, At { now: 100 })
+    let got: Vec<kvisl.Stamped<u64>> = []
+    while s.next() is .Some(x) { got.push(x) }
+    assert got == stamps([(3, 1), (105, 2), (100, 5)])
+    assert s.op.discarded() == 2
+    // With no time above the clock plus `most`, nothing goes.
+    assert all(kvisl.skip_ahead(ListSource.new(stamps([(TOP, 1)])), TOP, At { now: 7 })).len() == 1
+}
+
+test "skip_ahead_live passes the time on" {
+    let items: Vec<kvisl.Live<u64>> = [
+        .Item { item: kvisl.Stamped { at: 9, value: 1 } },
+        .Item { item: kvisl.Stamped { at: 99, value: 2 } },
+        .Now { at: 12 },
+    ]
+    let s = kvisl.skip_ahead_live(ListSource.new(move items), 0, At { now: 10 })
+    assert s.next() == .Some(.Item { item: kvisl.Stamped { at: 9, value: 1 } })
+    assert s.next() == .Some(.Now { at: 12 })
+    assert s.next().is_none() && s.op.discarded() == 1
+}
+
+test "one item far in the future does no harm behind skip_ahead" {
+    let good = [kvisl.Stamped { at, value: at } for at in 0u64..1000]
+    let bad = good.clone()
+    bad.push(kvisl.Stamped { at: TOP / 2, value: 7 })
+    for at in 1000u64..2000 { good.push(kvisl.Stamped { at, value: at }); bad.push(kvisl.Stamped { at, value: at }) }
+    let want = all(kvisl.tumbling_fold(ListSource.new(move good), 10, Tally {}))
+    assert want.len() == 200
+    assert all(kvisl.tumbling_fold(ListSource.new(bad.clone()), 10, Tally {})).len() == 101
+    assert all(kvisl.tumbling_fold(kvisl.skip_ahead(ListSource.new(move bad), 0, At { now: 2000 }), 10, Tally {})) == want
+}
+
+test "skip_ahead_live over a channel, before reorder_live and tumbling_live" {
+    provide { std.tasks.PoolTasks } {
+        let ch: std.sync.Channel<kvisl.Stamped<u64>> = filled(stamps([(5, 1), (TOP, 2), (3, 3), (18, 4)]))
+        let live = kvisl.skip_ahead_live(kvisl.from_channel_live(ch, 1_000_000, At { now: 20 }), 5, At { now: 20 })
+        let ordered = kvisl.reorder_live(move live, 5, 10)
+        let windows = kvisl.tumbling_live(move ordered, 10, 10)
+        assert windows.next() == .Some(kvisl.Tumbled { start: 0, items: stamps([(3, 3), (5, 1)]), more: false })
+        assert windows.next() == .Some(kvisl.Tumbled { start: 10, items: stamps([(18, 4)]), more: false, cut: true })
+        assert windows.next().is_none()
+        std.sync.Channel.release(move ch)
+    }
+}
+
+/// Times from the whole range, and often its very end.
+priv fn wild(mut t: std.Tape) -> Vec<kvisl.Stamped<u64>> {
+    let out: Vec<kvisl.Stamped<u64>> = []
+    for value in 0..t.pick(12) {
+        let at = match t.pick(4) {
+            0 => TOP - t.pick(3),
+            1 => t.pick(50),
+            2 => TOP / 2 + t.pick(50),
+            _ => t.draw<u64>(),
+        }
+        out.push(kvisl.Stamped { at, value })
+    }
+    out
+}
+
+priv fn length(mut t: std.Tape) -> u64 { if t.pick(3) == 0 { TOP - t.pick(3) } else { 1 + t.pick(40) } }
+
+priv fn src(xs: [kvisl.Stamped<u64>]) -> ListSource<kvisl.Stamped<u64>> { ListSource.new(xs.to_vec()) }
+
+/// Each item, and then its time again.
+priv fn told_twice(xs: [kvisl.Stamped<u64>]) -> ListSource<kvisl.Live<u64>> {
+    let out: Vec<kvisl.Live<u64>> = []
+    for x in xs {
+        out.push(.Item { item: x })
+        out.push(.Now { at: x.at })
+    }
+    ListSource.new(move out)
+}
+
+test "no time operator traps, whatever the times" {
+    verify.property(seed: 101, trials: 1500) { mut t =>
+        let xs = wild(mut t)
+        let n = xs.len()
+        let per = length(mut t)
+        let _ = all(kvisl.throttle(src(xs), per))
+        let _ = all(kvisl.limit(src(xs), 2, per))
+        let _ = all(kvisl.debounce(src(xs), per))
+        let _ = all(kvisl.sample(src(xs), per))
+        let _ = all(kvisl.batch_within(src(xs), 3, per))
+        let _ = all(kvisl.tumbling_fold(src(xs), per, Tally {}))
+        let _ = all(kvisl.take_before(src(xs), per))
+        let _ = all(kvisl.skip_before(src(xs), per))
+        let _ = all(kvisl.quiet(src(xs), per))
+        let _ = all(kvisl.quiet_by(src(xs), per, 3, Digit {}))
+        let _ = all(kvisl.quiet_by_live(told_twice(xs), per, 3, Digit {}))
+        let _ = all(kvisl.skip_ahead(src(xs), per, At { now: per }))
+        // These two may have very much to give, so only the start of it. `width / every` windows are open.
+        let _ = all(kvisl.take(kvisl.resample(src(xs), per), 50))
+        let _ = all(kvisl.take(kvisl.resample_live(told_twice(xs), per), 50))
+        let hop = per / 4 + 1
+        let _ = all(kvisl.hopping_fold(src(xs), per, std.num.min(hop, per), Tally {}))
+        let _ = all(kvisl.hopping_fold_live(told_twice(xs), per, std.num.min(hop, per), Tally {}))
+        let held: u64 = 0
+        for w in all(kvisl.tumbling(src(xs), per, 3)) { held += w.items.len() }
+        for w in all(kvisl.sessions(src(xs), per, 3)) { held += w.items.len() }
+        held == 2 * n && all(kvisl.reorder(src(xs), per, 3)).len() == n
+    }
+}
+
+test "resample ends with the last grid time there is" {
+    // 5 divides the largest time, and 10 does not.
+    assert all(kvisl.resample(ListSource.new(stamps([(TOP - 7, 1), (TOP, 2)])), 5)) == stamps([(TOP - 5, 1), (TOP, 2)])
+    assert all(kvisl.resample(ListSource.new(stamps([(TOP, 1)])), 10)).is_empty()
+    assert all(kvisl.resample(ListSource.new(stamps([(TOP - 6, 1), (TOP, 2)])), 10)) == stamps([(TOP - 5, 1)])
+}
+
+test "a window that the end cuts short says so" {
+    let s = kvisl.tumbling_fold(ListSource.new(stamps([(1, 1), (12, 2)])), 10, Tally {})
+    assert s.next().is_some() && !s.op.cut()
+    assert s.next().is_some() && s.op.cut()
+    // Windows from 0, 10 and 20 with a width of 20. Time got to 30, so only the one from 0 is whole.
+    let h: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(ListSource.new(stamps([(1, 1), (29, 2)])), 20, 10, Tally {})
+    let got: Vec<(u64, bool)> = []
+    while h.next() is .Some(w) { got.push((w.at, h.cut())) }
+    assert got == [(0, false), (10, true), (20, true)]
+}
+
+test "time alone ends a window whole, and then the end cuts nothing" {
+    let live: Vec<kvisl.Live<u64>> = [.Item { item: kvisl.Stamped { at: 3, value: 1 } }, .Now { at: 10 }]
+    let whole: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by_live(ListSource.new(live.clone()), 10, 5, Digit {}, Tally {}))
+    assert whole == [keyed(1, 0, 1001, false)]
+    let _ = try live.pop()
+    let short: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by_live(ListSource.new(move live), 10, 5, Digit {}, Tally {}))
+    assert short == [keyed(1, 0, 1001, false, true)]
+}
+
+test "late counts each item that came after a later one, and nothing else" {
+    verify.property(seed: 102, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let now = effective(xs)
+        let want: u64 = 0
+        for i in 0..xs.len() { if xs[i].at < now[i] { want += 1 } }
+        let a = kvisl.throttle(ListSource.new(xs.clone()), 7)
+        while a.next().is_some() { }
+        let b = kvisl.tumbling(ListSource.new(xs.clone()), 7, 3)
+        while b.next().is_some() { }
+        let c = kvisl.quiet_by(ListSource.new(xs.clone()), 7, 3, Digit {})
+        while c.next().is_some() { }
+        let d = kvisl.resample(ListSource.new(xs.clone()), 7)
+        while d.next().is_some() { }
+        let e: kvisl.TumblingFoldBySource<u64, u64, Tally, Digit, ListSource<kvisl.Stamped<u64>>> = kvisl.tumbling_fold_by(ListSource.new(xs.clone()), 7, 3, Digit {}, Tally {})
+        while e.next().is_some() { }
+        let f: kvisl.HoppingFoldSource<u64, u64, Tally, ListSource<kvisl.Stamped<u64>>> = kvisl.hopping_fold(ListSource.new(xs.clone()), 7, 3, Tally {})
+        while f.next().is_some() { }
+        a.op.late() == want && b.op.late() == want && c.late() == want && d.late() == want && e.late() == want && f.late() == want
+    }
+}
+
+test "a clock that is behind the items makes none late" {
+    let d: kvisl.Debounce<u64> = kvisl.Debounce.new(10)
+    let _ = d.offer(kvisl.Stamped { at: 50, value: 1 })
+    let _ = d.advance(20)
+    assert d.late() == 0
+    let _ = d.advance(55)
+    let _ = d.offer(kvisl.Stamped { at: 54, value: 2 })
+    assert d.late() == 1
+}
+
+test "what comes out and what is discarded add up" {
+    verify.property(seed: 103, trials: 400) { mut t =>
+        let xs = timed(mut t, true)
+        let per = 1 + t.pick(20)
+        let a = kvisl.throttle(ListSource.new(xs.clone()), per)
+        let b = kvisl.debounce(ListSource.new(xs.clone()), per)
+        let c = kvisl.sample(ListSource.new(xs.clone()), per)
+        let out: (u64, u64, u64) = (0, 0, 0)
+        while a.next().is_some() { out.0 += 1 }
+        while b.next().is_some() { out.1 += 1 }
+        while c.next().is_some() { out.2 += 1 }
+        out.0 + a.op.discarded() == xs.len() && out.1 + b.op.discarded() == xs.len() && out.2 + c.op.discarded() == xs.len()
+    }
+}
+
+test "reorder says how many items were too late" {
+    verify.property(seed: 104, trials: 400) { mut t =>
+        let s = kvisl.reorder(ListSource.new(timed(mut t, true)), t.pick(12), 1 + t.pick(6))
+        let high: u64 = 0
+        let want: u64 = 0
+        while s.next() is .Some(x) { if x.at < high { want += 1 } else { high = x.at } }
+        s.too_late() == want
+    }
+}
+
+test "reorder equals a sort when it holds many, and late ones come among them" {
+    verify.property(seed: 105, trials: 60) { mut t =>
+        let xs: Vec<kvisl.Stamped<u64>> = []
+        for value in 0u64..400 { xs.push(kvisl.Stamped { at: value + 60 - t.pick(60), value }) }
+        all(kvisl.reorder(ListSource.new(xs.clone()), 60, 1000)) == by_time(xs)
+    }
+}
+
+/// Starting again is how a program gets its open windows back: see docs/adr/0037-starting-again.md.
+test "from the start of a window on, a replay gives the same windows" {
+    verify.property(seed: 106, trials: 400) { mut t =>
+        let xs = timed(mut t, false)
+        let width = 1 + t.pick(30)
+        // The start of any window.
+        let from = t.pick(20) * width
+        let all_of: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(ListSource.new(xs.clone()), width, 10, Digit {}, Tally {}))
+        let again: Vec<kvisl.Keyed<u64>> = all(kvisl.tumbling_fold_by(kvisl.skip_before(ListSource.new(xs.clone()), from), width, 10, Digit {}, Tally {}))
+        again == [w for w in all_of if w.start >= from]
+    }
+}
