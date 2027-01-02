@@ -38,4 +38,8 @@ sanitize:
     blood test --asan --skip-tag vm
     blood test --tsan --skip-tag vm
 
+# Everything at once for that many seconds, to see that nothing gets lost and the memory does not grow; needs Linux
+soak seconds="60":
+    tools/soak.py {{seconds}}
+
 ci: check test check-docs
